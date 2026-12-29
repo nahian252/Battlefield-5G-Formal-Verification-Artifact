@@ -1,0 +1,883 @@
+theory Battlefield5G_Unified_PreAuth_v1_0_2
+begin
+
+/*
+  Battlefield 5G — unified formal model of three-gate pre-authentication.
+
+  This theory specifies the symbolic protocol abstraction, state facts,
+  action events, cryptographic constructions, compromise rules, and
+  security lemmas for the Outer CA, independent Inner CA, and TPM gates.
+
+  Model scope: registration initiation and pre-authentication through
+  PreAuthPassed; Outer and Inner certificate provenance and proof of
+  possession; TPM enrollment and modeled boot-state integrity; nonce
+  freshness; CA-compromise separation; and the stated direct Outer
+  response condition.
+
+  The model is symbolic and uses Dolev–Yao adversary capabilities. It does
+  not model full 5G-AKA, physical SIM lifecycle, complete X.509/CSR
+  enrollment, actual PCR extension calculations, TPM hardware execution.
+
+  The model does not assert universal physical same-device binding across
+  the Outer certificate, Inner certificate, and TPM AK. The honest-run
+  witness uses one device variable, but this is not a universal identity
+  binding theorem. Enrollment uniqueness is also not asserted.
+
+  Property groups and lemma mapping:
+    P1  Outer-checkpoint reachability                         L1
+    P2  Outer authentication and freshness                    L2–L3
+    P3  Dual-PKI reachability                                 L4
+    P4  Sequential Dual-PKI authentication                    L5–L8
+    P5  CA-compromise separation and same-leaf condition      L9–L11
+    P6  Three-gate reachability and composition                L12–L13
+    P7  TPM enrollment and integrity attestation               L14–L18
+    P8  Certificate provenance and response authentication    L19–L21
+
+  Each lemma states the exact trace property proved by Tamarin. The
+  property-group labels organize the results and do not extend the
+  guarantees expressed by the individual lemma formulas.
+*/
+
+builtins: signing, hashing
+
+restriction Equality:
+  "All x y #i. Eq(x,y) @i ==> x = y"
+
+
+/* ================================================================
+   OUTER PKI SETUP
+   ================================================================ */
+
+rule Setup_Outer_CA:
+  [ Fr(~skOCA) ]
+  --[ OuterCA_Setup(pk(~skOCA)) ]->
+  [ !OuterCA_Key(~skOCA)
+  , !OuterCA_Public(pk(~skOCA))
+  , Out(pk(~skOCA))
+  ]
+
+rule Issue_Outer_Credential:
+  let
+    pkO  = pk(~skO)
+    cert = <pkO, sign(<'outer-cert', pkO>, skOCA)>
+  in
+  [ !OuterCA_Key(skOCA)
+  , Fr(~skO)
+  ]
+  --[ OuterCredential_Issued($D, pkO, pk(skOCA)) ]->
+  [ !OuterDevice_Key($D, ~skO, cert, pk(skOCA))
+  , Out(cert)
+  ]
+
+
+/* ================================================================
+   INNER PKI SETUP
+   ================================================================ */
+
+rule Setup_Inner_CA:
+  [ Fr(~skICA) ]
+  --[ InnerCA_Setup(pk(~skICA)) ]->
+  [ !InnerCA_Key(~skICA)
+  , !InnerCA_Public(pk(~skICA))
+  , Out(pk(~skICA))
+  ]
+
+rule Issue_Inner_Credential:
+  let
+    pkI  = pk(~skI)
+    cert = <pkI, sign(<'inner-cert', pkI>, skICA)>
+  in
+  [ !InnerCA_Key(skICA)
+  , Fr(~skI)
+  ]
+  --[ InnerCredential_Issued($D, pkI, pk(skICA)) ]->
+  [ !InnerDevice_Key($D, ~skI, cert, pk(skICA))
+  , Out(cert)
+  ]
+
+
+/* ================================================================
+   TPM ENROLLMENT / BOOT STATE
+   ================================================================ */
+
+/*
+  Trusted enrollment abstraction.
+
+  Current implementation stores an IMSI-indexed record containing
+  the enrolled AK hash and known-good PCR baseline.
+
+  The real EK/AK credential-activation ceremony is abstracted into:
+      !TPMEnrollment(S, h(pkAK), 'good')
+*/
+rule Enroll_TPM_Device:
+  [ Fr(~skAK) ]
+  --[ TPMEnrolled($D, $S, pk(~skAK), h(pk(~skAK)), 'good') ]->
+  [ !TPMKey($D, ~skAK)
+  , !TPMEnrollment($S, h(pk(~skAK)), 'good')
+  , PlatformState($D, pk(~skAK), 'good')
+  , Out(pk(~skAK))
+  ]
+
+/*
+  One-way boot-state transition for this modeled admission attempt.
+*/
+rule Tamper_Device:
+  [ PlatformState(D, pkAK, 'good') ]
+  --[ DeviceTampered(D, pkAK) ]->
+  [ PlatformState(D, pkAK, 'tampered') ]
+
+
+/* ================================================================
+   REGISTRATION REQUEST
+   ================================================================ */
+
+rule UE_Send_Registration_Request:
+  [   ]
+  --[ RegistrationRequest($D, $S) ]->
+  [ Out(<'registration', $S>) ]
+
+
+/* ================================================================
+   OUTER CHECKPOINT
+   ================================================================ */
+
+rule GNB_Send_Outer_Challenge:
+  [ !OuterCA_Public(pkOCA)
+  , In(<'registration', S>)
+  , Fr(~sid)
+  , Fr(~nO)
+  ]
+  --[ RegistrationStart($GNB, ~sid, S)
+    , OuterChallenge($GNB, ~sid, S, ~nO, pkOCA)
+    ]->
+  [ St_GNB_Wait($GNB, ~sid, S, ~nO, pkOCA)
+  , Out(<'outer-challenge', ~nO>)
+  ]
+
+rule UE_Send_Outer_Response:
+  [ !OuterDevice_Key($D, skO, certO, pkOCA)
+  , In(<'outer-challenge', nO>)
+  ]
+  --[ OuterResponse($D, nO, pk(skO), pkOCA) ]->
+  [ Out(<'outer-response', certO, sign(nO, skO)>) ]
+
+rule GNB_Verify_Outer_Response:
+  [ St_GNB_Wait(GNB, sid, S, nO, pkOCA)
+  , In(<'outer-response', <pkO, certSigO>, ueSigO>)
+  ]
+  --[ Eq(verify(certSigO, <'outer-cert', pkO>, pkOCA), true)
+    , Eq(verify(ueSigO, nO, pkO), true)
+    , OuterAccepted(GNB, sid, S, nO, pkO, pkOCA)
+    ]->
+  [ St_Outer_Passed(GNB, sid, S, pkO, pkOCA) ]
+
+
+/* ================================================================
+   INNER CHECKPOINT
+   ================================================================ */
+
+rule AMF_Send_Inner_Challenge:
+  [ St_Outer_Passed(GNB, sid, S, pkO, pkOCA)
+  , !InnerCA_Public(pkICA)
+  , Fr(~nI)
+  ]
+  --[ InnerChallenge($AMF, sid, S, ~nI, pkICA) ]->
+  [ St_AMF_Wait_Inner($AMF, sid, S, ~nI, pkICA, pkO, pkOCA)
+  , Out(<'inner-challenge', ~nI>)
+  ]
+
+rule UE_Send_Inner_Response:
+  [ !InnerDevice_Key($D, skI, certI, pkICA)
+  , In(<'inner-challenge', nI>)
+  ]
+  --[ InnerResponse($D, nI, pk(skI), pkICA) ]->
+  [ Out(<'inner-response', certI, sign(nI, skI)>) ]
+
+rule AMF_Verify_Inner_Response:
+  [ St_AMF_Wait_Inner(AMF, sid, S, nI, pkICA, pkO, pkOCA)
+  , In(<'inner-response', <pkI, certSigI>, ueSigI>)
+  ]
+  --[ Eq(verify(certSigI, <'inner-cert', pkI>, pkICA), true)
+    , Eq(verify(ueSigI, nI, pkI), true)
+    , InnerAccepted(AMF, sid, S, nI, pkI, pkICA)
+    ]->
+  [ St_Inner_Passed(AMF, sid, S, pkO, pkI, pkOCA, pkICA) ]
+
+
+/* ================================================================
+   TPM CHECKPOINT
+   ================================================================ */
+
+rule AMF_Send_TPM_Challenge:
+  [ St_Inner_Passed(AMF, sid, S, pkO, pkI, pkOCA, pkICA)
+  , Fr(~nT)
+  ]
+  --[ TPMChallenge(AMF, sid, S, ~nT) ]->
+  [ St_AMF_Wait_TPM(AMF, sid, S, ~nT, pkO, pkI, pkOCA, pkICA)
+  , Out(<'tpm-challenge', ~nT>)
+  ]
+
+/*
+  TPM quote and one-use platform-state abstraction.
+
+  PlatformState(D,pkAK,state) is consumed and not recreated. This bounds
+  the model to one TPM quote from the available boot-state token for this
+  admission attempt. It does not model repeated PCR measurements or
+  multiple quote generations from the same state token.
+
+  Replay of an emitted response remains possible: Out(...) makes the
+  response available to the adversary. The fresh TPM challenge is checked
+  by the verifier to distinguish a response for the current attempt.
+*/
+rule UE_Send_TPM_Quote:
+  [ !TPMKey($D, skAK)
+  , PlatformState($D, pk(skAK), state)
+  , In(<'tpm-challenge', nT>)
+  ]
+  --[ TPMQuote($D, nT, pk(skAK), state) ]->
+  [ Out(<'tpm-response',
+         pk(skAK),
+         state,
+         sign(<'tpm-quote', nT, state>, skAK)>)
+  ]
+
+/*
+  Server-side subscriber/AK binding:
+      DB[S].AK_hash == h(received_AK)
+
+  Quote cryptographically binds:
+      fresh nT + current platform state
+
+  S itself is deliberately NOT included in the signed quote.
+*/
+rule AMF_Verify_TPM_Response:
+  [ St_AMF_Wait_TPM(AMF, sid, S, nT, pkO, pkI, pkOCA, pkICA)
+  , !TPMEnrollment(S, h(pkAK), 'good')
+  , In(<'tpm-response', pkAK, state, sigT>)
+  ]
+  --[ Eq(state, 'good')
+    , Eq(verify(sigT, <'tpm-quote', nT, state>, pkAK), true)
+    , TPMAccepted(AMF, sid, S, nT, pkAK)
+    , PreAuthPassed(AMF, sid, S, pkO, pkI, pkAK, pkOCA, pkICA)
+    ]->
+  [ St_PreAuth_Passed(AMF, sid, S, pkO, pkI, pkAK, pkOCA, pkICA) ]
+
+
+/* ================================================================
+   CORRUPTION RULES
+   ================================================================ */
+
+rule Reveal_Outer_Device_Key:
+  [ !OuterDevice_Key(D, skO, certO, pkOCA) ]
+  --[ RevealOuterKey(D, pk(skO)) ]->
+  [ Out(skO) ]
+
+rule Compromise_Outer_CA:
+  [ !OuterCA_Key(skOCA) ]
+  --[ RevealOuterCA(pk(skOCA)) ]->
+  [ Out(skOCA) ]
+
+rule Reveal_Inner_Device_Key:
+  [ !InnerDevice_Key(D, skI, certI, pkICA) ]
+  --[ RevealInnerKey(D, pk(skI)) ]->
+  [ Out(skI) ]
+
+rule Compromise_Inner_CA:
+  [ !InnerCA_Key(skICA) ]
+  --[ RevealInnerCA(pk(skICA)) ]->
+  [ Out(skICA) ]
+
+rule Reveal_TPM_AK:
+  [ !TPMKey(D, skAK) ]
+  --[ RevealAK(D, pk(skAK)) ]->
+  [ Out(skAK) ]
+
+
+
+/* ================================================================
+   UNIFIED SECURITY LEMMAS
+   ================================================================ */
+
+/*
+  Property P1 — Honest Outer-checkpoint reachability.
+  Lemma L1 — honest_outer_run.
+
+  Purpose: establish that an honest execution can proceed from a UE
+  registration request through an Outer challenge, a matching UE response,
+  and Outer acceptance, in the required temporal order.
+
+  Scope: this is an existential reachability witness. It demonstrates an
+  available successful Outer-checkpoint trace; it is not a universal
+  authentication guarantee.
+*/
+lemma honest_outer_run:
+  exists-trace
+  "Ex GNB D S sid nO pkO pkOCA #rr #oC #oR #oA.
+       RegistrationRequest(D, S) @rr
+     & OuterChallenge(GNB, sid, S, nO, pkOCA) @oC
+     & OuterResponse(D, nO, pkO, pkOCA) @oR
+     & OuterAccepted(GNB, sid, S, nO, pkO, pkOCA) @oA
+     & rr < oC
+     & oC < oR
+     & oR < oA"
+
+
+/*
+  Property P2 — Outer authentication and freshness.
+  Lemma L2 — outer_authentication.
+
+  Purpose: for every OuterAccepted event, require a matching Outer
+  response for the accepted nonce and key, unless the corresponding UE
+  leaf private key or the exact trusted Outer CA key was revealed before
+  acceptance.
+
+  Scope: this is the modeled Outer proof-of-possession and certificate-
+  trust condition under the stated compromise exceptions.
+*/
+lemma outer_authentication:
+  "All GNB sid S nO pkO pkOCA #a.
+      OuterAccepted(GNB, sid, S, nO, pkO, pkOCA) @a
+      ==>
+        (Ex D #r.
+             OuterResponse(D, nO, pkO, pkOCA) @r
+           & r < a)
+      |
+        (Ex D #k.
+             RevealOuterKey(D, pkO) @k
+           & k < a)
+      |
+        (Ex #k.
+             RevealOuterCA(pkOCA) @k
+           & k < a)"
+
+
+/*
+  Property P2 — Outer authentication and freshness.
+  Lemma L3 — outer_replay_resistance.
+
+  Purpose: require the matching Outer challenge to precede the response,
+  and the response to precede acceptance, unless the corresponding UE
+  leaf private key or exact Outer CA key was revealed before acceptance.
+
+  Scope: this addresses replay of the modeled nonce-response exchange;
+  it is not a general claim about every form of network relay.
+*/
+lemma outer_replay_resistance:
+  "All GNB sid S nO pkO pkOCA #a.
+      OuterAccepted(GNB, sid, S, nO, pkO, pkOCA) @a
+      ==>
+        (Ex D #c #r.
+             OuterChallenge(GNB, sid, S, nO, pkOCA) @c
+           & OuterResponse(D, nO, pkO, pkOCA) @r
+           & c < r
+           & r < a)
+      |
+        (Ex D #k.
+             RevealOuterKey(D, pkO) @k
+           & k < a)
+      |
+        (Ex #k.
+             RevealOuterCA(pkOCA) @k
+           & k < a)"
+
+
+/*
+  Property P3 — Honest Dual-PKI reachability.
+  Lemma L4 — honest_dual_pki_run.
+
+  Purpose: establish that an honest trace can complete Outer and then
+  Inner certificate authentication, with matching challenges and
+  responses in the required order.
+
+  Scope: this is an existential witness for the two-PKI prefix. It does
+  not require the trace to continue to TPM acceptance.
+*/
+lemma honest_dual_pki_run:
+  exists-trace
+  "Ex GNB AMF D S sid nO nI pkO pkI pkOCA pkICA
+      #rr #oC #oR #oA #iC #iR #iA.
+       RegistrationRequest(D, S) @rr
+     & OuterChallenge(GNB, sid, S, nO, pkOCA) @oC
+     & OuterResponse(D, nO, pkO, pkOCA) @oR
+     & OuterAccepted(GNB, sid, S, nO, pkO, pkOCA) @oA
+     & InnerChallenge(AMF, sid, S, nI, pkICA) @iC
+     & InnerResponse(D, nI, pkI, pkICA) @iR
+     & InnerAccepted(AMF, sid, S, nI, pkI, pkICA) @iA
+     & rr < oC
+     & oC < oR
+     & oR < oA
+     & oA < iC
+     & iC < iR
+     & iR < iA"
+
+
+/*
+  Property P4 — Sequential Dual-PKI authentication.
+  Lemma L5 — dual_pki_requires_outer_then_inner.
+
+  Purpose: require every InnerAccepted event to have a preceding
+  OuterAccepted event with the same modeled session identifier and
+  subscriber identity.
+
+  Scope: this proves checkpoint ordering and session/subscriber context
+  continuity. It does not prove universal physical same-device binding.
+*/
+lemma dual_pki_requires_outer_then_inner:
+  "All AMF sid S nI pkI pkICA #i.
+      InnerAccepted(AMF, sid, S, nI, pkI, pkICA) @i
+      ==>
+        (Ex GNB nO pkO pkOCA #o.
+             OuterAccepted(GNB, sid, S, nO, pkO, pkOCA) @o
+           & o < i)"
+
+
+/*
+  Property P4 — Sequential Dual-PKI authentication.
+  Lemma L6 — dual_pki_outer_authentication.
+
+  Purpose: require every InnerAccepted event to descend from an earlier
+  OuterAccepted event in the same modeled session and subscriber context.
+  The Outer acceptance must have a matching Outer response, unless the
+  corresponding Outer leaf key or exact Outer CA key was revealed before
+  Outer acceptance.
+
+  Scope: the conclusion concerns the Outer checkpoint that precedes
+  Inner acceptance; it does not establish physical device identity.
+*/
+lemma dual_pki_outer_authentication:
+  "All AMF sid S nI pkI pkICA #i.
+      InnerAccepted(AMF, sid, S, nI, pkI, pkICA) @i
+      ==>
+        (Ex GNB D nO pkO pkOCA #o #r.
+             OuterAccepted(GNB, sid, S, nO, pkO, pkOCA) @o
+           & OuterResponse(D, nO, pkO, pkOCA) @r
+           & r < o
+           & o < i)
+      |
+        (Ex GNB D nO pkO pkOCA #o #k.
+             OuterAccepted(GNB, sid, S, nO, pkO, pkOCA) @o
+           & RevealOuterKey(D, pkO) @k
+           & k < o
+           & o < i)
+      |
+        (Ex GNB nO pkO pkOCA #o #k.
+             OuterAccepted(GNB, sid, S, nO, pkO, pkOCA) @o
+           & RevealOuterCA(pkOCA) @k
+           & k < o
+           & o < i)"
+
+
+/*
+  Property P4 — Sequential Dual-PKI authentication.
+  Lemma L7 — dual_pki_inner_authentication.
+
+  Purpose: require every InnerAccepted event to have a matching Inner
+  response for the accepted nonce, public key, and Inner CA context,
+  unless the corresponding Inner leaf key or exact Inner CA key was
+  revealed before acceptance.
+
+  Scope: this is the Inner proof-of-possession and certificate-trust
+  condition under the stated compromise exceptions.
+*/
+lemma dual_pki_inner_authentication:
+  "All AMF sid S nI pkI pkICA #i.
+      InnerAccepted(AMF, sid, S, nI, pkI, pkICA) @i
+      ==>
+        (Ex D #r.
+             InnerResponse(D, nI, pkI, pkICA) @r
+           & r < i)
+      |
+        (Ex D #k.
+             RevealInnerKey(D, pkI) @k
+           & k < i)
+      |
+        (Ex #k.
+             RevealInnerCA(pkICA) @k
+           & k < i)"
+
+
+/*
+  Property P4 — Sequential Dual-PKI authentication.
+  Lemma L8 — inner_replay_resistance.
+
+  Purpose: require the matching Inner challenge to precede its response,
+  and the response to precede Inner acceptance, unless the corresponding
+  Inner leaf key or exact Inner CA key was revealed before acceptance.
+
+  Scope: this addresses replay of the modeled Inner nonce-response
+  exchange; it is not a general claim about every form of network relay.
+*/
+lemma inner_replay_resistance:
+  "All AMF sid S nI pkI pkICA #i.
+      InnerAccepted(AMF, sid, S, nI, pkI, pkICA) @i
+      ==>
+        (Ex D #c #r.
+             InnerChallenge(AMF, sid, S, nI, pkICA) @c
+           & InnerResponse(D, nI, pkI, pkICA) @r
+           & c < r
+           & r < i)
+      |
+        (Ex D #k.
+             RevealInnerKey(D, pkI) @k
+           & k < i)
+      |
+        (Ex #k.
+             RevealInnerCA(pkICA) @k
+           & k < i)"
+
+
+/*
+  Property P5 — CA-compromise separation and same-leaf condition.
+  Lemma L9 — outer_ca_compromise_alone_insufficient.
+
+  Purpose: when the Outer CA has been revealed before Inner acceptance,
+  require the independent Inner checkpoint to have a matching Inner
+  response, unless the corresponding Inner leaf key or Inner CA was also
+  revealed before Inner acceptance.
+
+  Scope: the formula concludes about InnerAccepted, not directly about
+  final PreAuthPassed. It captures the modeled independence of the Inner
+  checkpoint when only the Outer CA compromise is assumed.
+*/
+lemma outer_ca_compromise_alone_insufficient:
+  "All AMF sid S nI pkI pkICA #i.
+       InnerAccepted(AMF, sid, S, nI, pkI, pkICA) @i
+     & (Ex GNB nO pkO pkOCA #o #co.
+            OuterAccepted(GNB, sid, S, nO, pkO, pkOCA) @o
+          & RevealOuterCA(pkOCA) @co
+          & o < i
+          & co < i)
+     ==>
+        (Ex D #r.
+             InnerResponse(D, nI, pkI, pkICA) @r
+           & r < i)
+      |
+        (Ex D #k.
+             RevealInnerKey(D, pkI) @k
+           & k < i)
+      |
+        (Ex #k.
+             RevealInnerCA(pkICA) @k
+           & k < i)"
+
+/*
+  Property P5 — CA-compromise separation and same-leaf condition.
+  Lemma L10 — inner_ca_compromise_alone_insufficient.
+
+  Purpose: when the Inner CA has been revealed before Inner acceptance,
+  require the preceding Outer checkpoint to have a matching Outer
+  response, unless the corresponding Outer leaf key or Outer CA was
+  revealed before Outer acceptance.
+
+  Scope: the formula concludes about InnerAccepted, not directly about
+  final PreAuthPassed. It captures the modeled independence of the Outer
+  checkpoint when the Inner CA is compromised.
+*/
+lemma inner_ca_compromise_alone_insufficient:
+  "All AMF sid S nI pkI pkICA #i #ci.
+       InnerAccepted(AMF, sid, S, nI, pkI, pkICA) @i
+     & RevealInnerCA(pkICA) @ci
+     & ci < i
+     ==>
+        (Ex GNB D nO pkO pkOCA #o #r.
+             OuterAccepted(GNB, sid, S, nO, pkO, pkOCA) @o
+           & OuterResponse(D, nO, pkO, pkOCA) @r
+           & r < o
+           & o < i)
+      |
+        (Ex GNB D nO pkO pkOCA #o #k.
+             OuterAccepted(GNB, sid, S, nO, pkO, pkOCA) @o
+           & RevealOuterKey(D, pkO) @k
+           & k < o
+           & o < i)
+      |
+        (Ex GNB nO pkO pkOCA #o #k.
+             OuterAccepted(GNB, sid, S, nO, pkO, pkOCA) @o
+           & RevealOuterCA(pkOCA) @k
+           & k < o
+           & o < i)"
+
+/*
+  Property P5 — CA-compromise separation and same-leaf condition.
+  Lemma L11 — same_leaf_requires_ca_compromise.
+
+  Purpose: if the same public leaf key is accepted at both the Outer and
+  Inner checkpoints in the same modeled session and subscriber context,
+  require a prior reveal of at least one of the corresponding CA keys.
+
+  Scope: this is a same-public-key certificate-hierarchy condition. It
+  does not establish physical same-device binding, nor does it directly
+  assert final PreAuthPassed.
+*/
+lemma same_leaf_requires_ca_compromise:
+  "All AMF sid S nI pkX pkICA #i.
+       InnerAccepted(AMF, sid, S, nI, pkX, pkICA) @i
+     & (Ex GNB nO pkOCA #o.
+            OuterAccepted(GNB, sid, S, nO, pkX, pkOCA) @o
+          & o < i)
+     ==>
+        (Ex GNB nO pkOCA #o #k.
+             OuterAccepted(GNB, sid, S, nO, pkX, pkOCA) @o
+           & o < i
+           & RevealOuterCA(pkOCA) @k
+           & k < i)
+      |
+        (Ex GNB nO pkOCA #o #k.
+             OuterAccepted(GNB, sid, S, nO, pkX, pkOCA) @o
+           & o < i
+           & RevealInnerCA(pkICA) @k
+           & k < i)"
+
+/*
+  Property P6 — Complete three-gate reachability and composition.
+  Lemma L12 — honest_three_gate_run.
+
+  Purpose: establish an honest execution containing registration, Outer
+  acceptance, Inner acceptance, a good-state TPM quote, and final
+  PreAuthPassed, in the required temporal order.
+
+  Scope: this is an existential end-to-end witness showing that the
+  modeled three-gate protocol can complete successfully.
+*/
+lemma honest_three_gate_run:
+  exists-trace
+  "Ex GNB AMF D S sid nO nI nT pkO pkI pkAK pkOCA pkICA
+      #rr #oC #oR #oA #iC #iR #iA #tC #tQ #a.
+       RegistrationRequest(D, S) @rr
+     & OuterChallenge(GNB, sid, S, nO, pkOCA) @oC
+     & OuterResponse(D, nO, pkO, pkOCA) @oR
+     & OuterAccepted(GNB, sid, S, nO, pkO, pkOCA) @oA
+     & InnerChallenge(AMF, sid, S, nI, pkICA) @iC
+     & InnerResponse(D, nI, pkI, pkICA) @iR
+     & InnerAccepted(AMF, sid, S, nI, pkI, pkICA) @iA
+     & TPMChallenge(AMF, sid, S, nT) @tC
+     & TPMQuote(D, nT, pkAK, 'good') @tQ
+     & PreAuthPassed(AMF, sid, S, pkO, pkI, pkAK, pkOCA, pkICA) @a
+     & rr < oC
+     & oC < oR
+     & oR < oA
+     & oA < iC
+     & iC < iR
+     & iR < iA
+     & iA < tC
+     & tC < tQ
+     & tQ < a"
+
+
+/*
+  Property P6 — Complete three-gate reachability and composition.
+  Lemma L13 — preauth_requires_outer_inner_tpm.
+
+  Purpose: require every PreAuthPassed event to have a preceding Outer
+  acceptance and then a preceding Inner acceptance for the same modeled
+  session and subscriber. The TPM acceptance event is emitted in the
+  same rule transition as PreAuthPassed.
+
+  Scope: this proves the three-gate acceptance composition and ordering
+  represented by the action facts. It does not prove universal physical
+  same-device binding across the three credential identities.
+*/
+lemma preauth_requires_outer_inner_tpm:
+  "All AMF sid S pkO pkI pkAK pkOCA pkICA #a.
+      PreAuthPassed(AMF, sid, S, pkO, pkI, pkAK, pkOCA, pkICA) @a
+      ==>
+        (Ex GNB nO nI nT #o #i.
+             OuterAccepted(GNB, sid, S, nO, pkO, pkOCA) @o
+           & InnerAccepted(AMF, sid, S, nI, pkI, pkICA) @i
+           & TPMAccepted(AMF, sid, S, nT, pkAK) @a
+           & o < i
+           & i < a)"
+
+
+/*
+  Property P7 — TPM enrollment and integrity attestation.
+  Lemma L14 — tpm_subscriber_ak_binding.
+
+  Purpose: require every TPMAccepted event to correspond to an earlier
+  TPM enrollment event for the same subscriber and accepted AK public
+  key/hash.
+
+  Scope: this proves the modeled subscriber-to-AK enrollment association;
+  it does not establish enrollment-record uniqueness.
+*/
+lemma tpm_subscriber_ak_binding:
+  "All AMF sid S nT pkAK #a.
+      TPMAccepted(AMF, sid, S, nT, pkAK) @a
+      ==>
+        (Ex D #e.
+             TPMEnrolled(D, S, pkAK, h(pkAK), 'good') @e
+           & e < a)"
+
+
+/*
+  Property P7 — TPM enrollment and integrity attestation.
+  Lemma L15 — tpm_good_state_authentication.
+
+  Purpose: require every TPMAccepted event to have a preceding good-state
+  TPM quote for the accepted nonce and AK, unless that AK was revealed
+  before acceptance.
+
+  Scope: this concerns the symbolic good-state quote and AK signature.
+  The model does not calculate actual PCR extension values.
+*/
+lemma tpm_good_state_authentication:
+  "All AMF sid S nT pkAK #a.
+      TPMAccepted(AMF, sid, S, nT, pkAK) @a
+      ==>
+        (Ex D #q.
+             TPMQuote(D, nT, pkAK, 'good') @q
+           & q < a)
+      |
+        (Ex D #k.
+             RevealAK(D, pkAK) @k
+           & k < a)"
+
+
+/*
+  Property P7 — TPM enrollment and integrity attestation.
+  Lemma L16 — tpm_replay_resistance.
+
+  Purpose: require a TPM challenge for the accepted nonce, followed by a
+  matching good-state quote and then acceptance, unless the matching AK
+  was revealed before acceptance.
+
+  Scope: this addresses replay of the modeled nonce-bound TPM quote.
+*/
+lemma tpm_replay_resistance:
+  "All AMF sid S nT pkAK #a.
+      TPMAccepted(AMF, sid, S, nT, pkAK) @a
+      ==>
+        (Ex D #c #q.
+             TPMChallenge(AMF, sid, S, nT) @c
+           & TPMQuote(D, nT, pkAK, 'good') @q
+           & c < q
+           & q < a)
+      |
+        (Ex D #k.
+             RevealAK(D, pkAK) @k
+           & k < a)"
+
+
+/*
+  Property P7 — TPM enrollment and integrity attestation.
+  Lemma L17 — tampered_before_challenge_cannot_pass.
+
+  Purpose: if an enrolled device's modeled platform state is changed from
+  good to tampered before the TPM challenge, prevent acceptance under
+  that AK unless the AK was revealed before acceptance.
+
+  Scope: this proves the one-way symbolic boot-state transition property.
+  It does not model firmware modification or PCR measurement mechanics.
+*/
+lemma tampered_before_challenge_cannot_pass:
+  "All D AMF sid S nT pkAK #e #t #c #a.
+       TPMEnrolled(D, S, pkAK, h(pkAK), 'good') @e
+     & DeviceTampered(D, pkAK) @t
+     & TPMChallenge(AMF, sid, S, nT) @c
+     & TPMAccepted(AMF, sid, S, nT, pkAK) @a
+     & e < t
+     & t < c
+     & c < a
+     ==>
+       (Ex #k.
+            RevealAK(D, pkAK) @k
+          & k < a)"
+
+
+/*
+  Property P7 — TPM enrollment and integrity attestation.
+  Lemma L18 — preauth_uses_tpm_bound_to_subscriber.
+
+  Purpose: require every final PreAuthPassed event to use an AK that was
+  previously enrolled for the same subscriber with the corresponding
+  AK hash and good baseline.
+
+  Scope: this establishes the modeled subscriber-to-AK association at
+  final acceptance, not universal physical-device identity.
+*/
+lemma preauth_uses_tpm_bound_to_subscriber:
+  "All AMF sid S pkO pkI pkAK pkOCA pkICA #a.
+      PreAuthPassed(AMF, sid, S, pkO, pkI, pkAK, pkOCA, pkICA) @a
+      ==>
+        (Ex D #e.
+             TPMEnrolled(D, S, pkAK, h(pkAK), 'good') @e
+           & e < a)"
+
+
+/*
+  Property P8 — Certificate provenance and response authentication.
+  Lemma L19 — outer_accept_requires_issued_credential_or_ca_compromise.
+
+  Purpose: require every OuterAccepted event to use a public key whose
+  Outer credential was issued under the exact CA public key, unless that
+  Outer CA key was revealed before acceptance.
+
+  Scope: this is a symbolic certificate-provenance property. It does not
+  verify the complete X.509 or CSR enrollment procedure.
+*/
+lemma outer_accept_requires_issued_credential_or_ca_compromise:
+  "All GNB sid S nO pkO pkOCA #a.
+      OuterAccepted(GNB, sid, S, nO, pkO, pkOCA) @a
+      ==>
+        (Ex D #i.
+             OuterCredential_Issued(D, pkO, pkOCA) @i
+           & i < a)
+      |
+        (Ex #c.
+             RevealOuterCA(pkOCA) @c
+           & c < a)"
+
+
+/*
+  Property P8 — Certificate provenance and response authentication.
+  Lemma L20 — inner_accept_requires_issued_credential_or_ca_compromise.
+
+  Purpose: require every InnerAccepted event to use a public key whose
+  Inner credential was issued under the exact Inner CA public key, unless
+  that Inner CA key was revealed before acceptance.
+
+  Scope: this is a symbolic certificate-provenance property. It does not
+  verify the complete X.509 or CSR enrollment procedure.
+*/
+lemma inner_accept_requires_issued_credential_or_ca_compromise:
+  "All AMF sid S nI pkI pkICA #a.
+      InnerAccepted(AMF, sid, S, nI, pkI, pkICA) @a
+      ==>
+        (Ex D #i.
+             InnerCredential_Issued(D, pkI, pkICA) @i
+           & i < a)
+      |
+        (Ex #c.
+             RevealInnerCA(pkICA) @c
+           & c < a)"
+
+
+/*
+  Property P8 — Certificate provenance and response authentication.
+  Lemma L21 — sim_only_cannot_pass_outer_without_authorized_response.
+
+  Purpose: when the accepted Outer leaf key and trusted Outer CA have
+  not been revealed before acceptance, require a response matching the
+  exact Outer challenge nonce, accepted public key, and CA context.
+
+  Scope: this is a necessary-response condition relevant to a SIM-only
+  credential-copy scenario. It does not model physical SIM removal or
+  transplantation, full 5G-AKA, or live relay using a genuine UE as a
+  signing oracle. The response event is not a universal device-identity
+  binding theorem.
+*/
+lemma sim_only_cannot_pass_outer_without_authorized_response:
+  "All GNB sid S nO pkO pkOCA #c #a.
+       OuterChallenge(GNB, sid, S, nO, pkOCA) @c
+     & OuterAccepted(GNB, sid, S, nO, pkO, pkOCA) @a
+     & c < a
+     & not (Ex D #k. RevealOuterKey(D, pkO) @k & k < a)
+     & not (Ex #k. RevealOuterCA(pkOCA) @k & k < a)
+     ==>
+       (Ex D #r.
+            OuterResponse(D, nO, pkO, pkOCA) @r
+          & c < r
+          & r < a)"
+
+
+end

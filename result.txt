@@ -1,0 +1,1968 @@
+theory Battlefield5G_Unified_PreAuth_v1_0_2
+
+begin
+
+// Function signature and definition of the equational theory E
+
+functions: fst/1, h/1, pair/2, pk/1, sign/2, snd/1, true/0, verify/3
+equations:
+    fst(<x.1, x.2>) = x.1,
+    snd(<x.1, x.2>) = x.2,
+    verify(sign(x.1, x.2), x.1, pk(x.2)) = true
+
+restriction Equality:
+  "∀ x y #i. (Eq( x, y ) @ #i) ⇒ (x = y)"
+  // safety formula
+
+  /*
+  expanded formula:
+  "∀ x y #i. (Eq( x, y ) @ #i) ⇒ (x = y)"
+  */
+
+rule (modulo E) Setup_Outer_CA:
+   [ Fr( ~skOCA ) ]
+  --[ OuterCA_Setup( pk(~skOCA) ) ]->
+   [
+   !OuterCA_Key( ~skOCA ), !OuterCA_Public( pk(~skOCA) ), Out( pk(~skOCA) )
+   ]
+
+  /* has exactly the trivial AC variant */
+
+rule (modulo E) Issue_Outer_Credential:
+   [ !OuterCA_Key( skOCA ), Fr( ~skO ) ]
+  --[ OuterCredential_Issued( $D, pk(~skO), pk(skOCA) ) ]->
+   [
+   !OuterDevice_Key( $D, ~skO,
+                     <pk(~skO), sign(<'outer-cert', pk(~skO)>, skOCA)>, pk(skOCA)
+   ),
+   Out( <pk(~skO), sign(<'outer-cert', pk(~skO)>, skOCA)> )
+   ]
+
+  /* has exactly the trivial AC variant */
+
+rule (modulo E) Setup_Inner_CA:
+   [ Fr( ~skICA ) ]
+  --[ InnerCA_Setup( pk(~skICA) ) ]->
+   [
+   !InnerCA_Key( ~skICA ), !InnerCA_Public( pk(~skICA) ), Out( pk(~skICA) )
+   ]
+
+  /* has exactly the trivial AC variant */
+
+rule (modulo E) Issue_Inner_Credential:
+   [ !InnerCA_Key( skICA ), Fr( ~skI ) ]
+  --[ InnerCredential_Issued( $D, pk(~skI), pk(skICA) ) ]->
+   [
+   !InnerDevice_Key( $D, ~skI,
+                     <pk(~skI), sign(<'inner-cert', pk(~skI)>, skICA)>, pk(skICA)
+   ),
+   Out( <pk(~skI), sign(<'inner-cert', pk(~skI)>, skICA)> )
+   ]
+
+  /* has exactly the trivial AC variant */
+
+rule (modulo E) Enroll_TPM_Device:
+   [ Fr( ~skAK ) ]
+  --[ TPMEnrolled( $D, $S, pk(~skAK), h(pk(~skAK)), 'good' ) ]->
+   [
+   !TPMKey( $D, ~skAK ), !TPMEnrollment( $S, h(pk(~skAK)), 'good' ),
+   PlatformState( $D, pk(~skAK), 'good' ), Out( pk(~skAK) )
+   ]
+
+  /* has exactly the trivial AC variant */
+
+rule (modulo E) Tamper_Device:
+   [ PlatformState( D, pkAK, 'good' ) ]
+  --[ DeviceTampered( D, pkAK ) ]->
+   [ PlatformState( D, pkAK, 'tampered' ) ]
+
+  /* has exactly the trivial AC variant */
+
+rule (modulo E) UE_Send_Registration_Request:
+   [ ] --[ RegistrationRequest( $D, $S ) ]-> [ Out( <'registration', $S> ) ]
+
+  /* has exactly the trivial AC variant */
+
+rule (modulo E) GNB_Send_Outer_Challenge:
+   [
+   !OuterCA_Public( pkOCA ), In( <'registration', S> ), Fr( ~sid ),
+   Fr( ~nO )
+   ]
+  --[
+  RegistrationStart( $GNB, ~sid, S ),
+  OuterChallenge( $GNB, ~sid, S, ~nO, pkOCA )
+  ]->
+   [
+   St_GNB_Wait( $GNB, ~sid, S, ~nO, pkOCA ), Out( <'outer-challenge', ~nO> )
+   ]
+
+  /* has exactly the trivial AC variant */
+
+rule (modulo E) UE_Send_Outer_Response:
+   [
+   !OuterDevice_Key( $D, skO, certO, pkOCA ), In( <'outer-challenge', nO> )
+   ]
+  --[ OuterResponse( $D, nO, pk(skO), pkOCA ) ]->
+   [ Out( <'outer-response', certO, sign(nO, skO)> ) ]
+
+  /* has exactly the trivial AC variant */
+
+rule (modulo E) GNB_Verify_Outer_Response:
+   [
+   St_GNB_Wait( GNB, sid, S, nO, pkOCA ),
+   In( <'outer-response', <pkO, certSigO>, ueSigO> )
+   ]
+  --[
+  Eq( verify(certSigO, <'outer-cert', pkO>, pkOCA), true ),
+  Eq( verify(ueSigO, nO, pkO), true ),
+  OuterAccepted( GNB, sid, S, nO, pkO, pkOCA )
+  ]->
+   [ St_Outer_Passed( GNB, sid, S, pkO, pkOCA ) ]
+
+  /*
+  rule (modulo AC) GNB_Verify_Outer_Response:
+     [
+     St_GNB_Wait( GNB, sid, S, nO, pkOCA ),
+     In( <'outer-response', <pkO, certSigO>, ueSigO> )
+     ]
+    --[
+    Eq( z, true ), Eq( z.1, true ),
+    OuterAccepted( GNB, sid, S, nO, pkO, pkOCA )
+    ]->
+     [ St_Outer_Passed( GNB, sid, S, pkO, pkOCA ) ]
+    variants (modulo AC)
+    1. certSigO
+             = certSigO.13
+       nO    = nO.14
+       pkO   = pkO.15
+       pkOCA = pkOCA.16
+       ueSigO
+             = ueSigO.18
+       z     = verify(certSigO.13, <'outer-cert', pkO.15>, pkOCA.16)
+       z.1   = verify(ueSigO.18, nO.14, pkO.15)
+    
+    2. certSigO
+             = certSigO.15
+       nO    = nO.16
+       pkO   = pk(x.25)
+       pkOCA = pkOCA.18
+       ueSigO
+             = sign(nO.16, x.25)
+       z     = verify(certSigO.15, <'outer-cert', pk(x.25)>, pkOCA.18)
+       z.1   = true
+    
+    3. certSigO
+             = sign(<'outer-cert', pkO.16>, x.24)
+       nO    = nO.15
+       pkO   = pkO.16
+       pkOCA = pk(x.24)
+       ueSigO
+             = ueSigO.19
+       z     = true
+       z.1   = verify(ueSigO.19, nO.15, pkO.16)
+    
+    4. certSigO
+             = sign(<'outer-cert', pk(x.23)>, x.24)
+       nO    = nO.15
+       pkO   = pk(x.23)
+       pkOCA = pk(x.24)
+       ueSigO
+             = sign(nO.15, x.23)
+       z     = true
+       z.1   = true
+  */
+
+rule (modulo E) AMF_Send_Inner_Challenge:
+   [
+   St_Outer_Passed( GNB, sid, S, pkO, pkOCA ), !InnerCA_Public( pkICA ),
+   Fr( ~nI )
+   ]
+  --[ InnerChallenge( $AMF, sid, S, ~nI, pkICA ) ]->
+   [
+   St_AMF_Wait_Inner( $AMF, sid, S, ~nI, pkICA, pkO, pkOCA ),
+   Out( <'inner-challenge', ~nI> )
+   ]
+
+  /* has exactly the trivial AC variant */
+
+rule (modulo E) UE_Send_Inner_Response:
+   [
+   !InnerDevice_Key( $D, skI, certI, pkICA ), In( <'inner-challenge', nI> )
+   ]
+  --[ InnerResponse( $D, nI, pk(skI), pkICA ) ]->
+   [ Out( <'inner-response', certI, sign(nI, skI)> ) ]
+
+  /* has exactly the trivial AC variant */
+
+rule (modulo E) AMF_Verify_Inner_Response:
+   [
+   St_AMF_Wait_Inner( AMF, sid, S, nI, pkICA, pkO, pkOCA ),
+   In( <'inner-response', <pkI, certSigI>, ueSigI> )
+   ]
+  --[
+  Eq( verify(certSigI, <'inner-cert', pkI>, pkICA), true ),
+  Eq( verify(ueSigI, nI, pkI), true ),
+  InnerAccepted( AMF, sid, S, nI, pkI, pkICA )
+  ]->
+   [ St_Inner_Passed( AMF, sid, S, pkO, pkI, pkOCA, pkICA ) ]
+
+  /*
+  rule (modulo AC) AMF_Verify_Inner_Response:
+     [
+     St_AMF_Wait_Inner( AMF, sid, S, nI, pkICA, pkO, pkOCA ),
+     In( <'inner-response', <pkI, certSigI>, ueSigI> )
+     ]
+    --[
+    Eq( z, true ), Eq( z.1, true ),
+    InnerAccepted( AMF, sid, S, nI, pkI, pkICA )
+    ]->
+     [ St_Inner_Passed( AMF, sid, S, pkO, pkI, pkOCA, pkICA ) ]
+    variants (modulo AC)
+    1. certSigI
+             = certSigI.15
+       nI    = nI.16
+       pkI   = pkI.17
+       pkICA = pkICA.18
+       ueSigI
+             = ueSigI.22
+       z     = verify(certSigI.15, <'inner-cert', pkI.17>, pkICA.18)
+       z.1   = verify(ueSigI.22, nI.16, pkI.17)
+    
+    2. certSigI
+             = certSigI.17
+       nI    = nI.18
+       pkI   = pk(x.29)
+       pkICA = pkICA.20
+       ueSigI
+             = sign(nI.18, x.29)
+       z     = verify(certSigI.17, <'inner-cert', pk(x.29)>, pkICA.20)
+       z.1   = true
+    
+    3. certSigI
+             = sign(<'inner-cert', pkI.18>, x.28)
+       nI    = nI.17
+       pkI   = pkI.18
+       pkICA = pk(x.28)
+       ueSigI
+             = ueSigI.23
+       z     = true
+       z.1   = verify(ueSigI.23, nI.17, pkI.18)
+    
+    4. certSigI
+             = sign(<'inner-cert', pk(x.27)>, x.28)
+       nI    = nI.17
+       pkI   = pk(x.27)
+       pkICA = pk(x.28)
+       ueSigI
+             = sign(nI.17, x.27)
+       z     = true
+       z.1   = true
+  */
+
+rule (modulo E) AMF_Send_TPM_Challenge:
+   [ St_Inner_Passed( AMF, sid, S, pkO, pkI, pkOCA, pkICA ), Fr( ~nT ) ]
+  --[ TPMChallenge( AMF, sid, S, ~nT ) ]->
+   [
+   St_AMF_Wait_TPM( AMF, sid, S, ~nT, pkO, pkI, pkOCA, pkICA ),
+   Out( <'tpm-challenge', ~nT> )
+   ]
+
+  /* has exactly the trivial AC variant */
+
+rule (modulo E) UE_Send_TPM_Quote:
+   [
+   !TPMKey( $D, skAK ), PlatformState( $D, pk(skAK), state ),
+   In( <'tpm-challenge', nT> )
+   ]
+  --[ TPMQuote( $D, nT, pk(skAK), state ) ]->
+   [
+   Out( <'tpm-response', pk(skAK), state, 
+         sign(<'tpm-quote', nT, state>, skAK)>
+   )
+   ]
+
+  /* has exactly the trivial AC variant */
+
+rule (modulo E) AMF_Verify_TPM_Response:
+   [
+   St_AMF_Wait_TPM( AMF, sid, S, nT, pkO, pkI, pkOCA, pkICA ),
+   !TPMEnrollment( S, h(pkAK), 'good' ),
+   In( <'tpm-response', pkAK, state, sigT> )
+   ]
+  --[
+  Eq( state, 'good' ),
+  Eq( verify(sigT, <'tpm-quote', nT, state>, pkAK), true ),
+  TPMAccepted( AMF, sid, S, nT, pkAK ),
+  PreAuthPassed( AMF, sid, S, pkO, pkI, pkAK, pkOCA, pkICA )
+  ]->
+   [ St_PreAuth_Passed( AMF, sid, S, pkO, pkI, pkAK, pkOCA, pkICA ) ]
+
+  /*
+  rule (modulo AC) AMF_Verify_TPM_Response:
+     [
+     St_AMF_Wait_TPM( AMF, sid, S, nT, pkO, pkI, pkOCA, pkICA ),
+     !TPMEnrollment( S, h(pkAK), 'good' ),
+     In( <'tpm-response', pkAK, state, sigT> )
+     ]
+    --[
+    Eq( state, 'good' ), Eq( z, true ), TPMAccepted( AMF, sid, S, nT, pkAK ),
+    PreAuthPassed( AMF, sid, S, pkO, pkI, pkAK, pkOCA, pkICA )
+    ]->
+     [ St_PreAuth_Passed( AMF, sid, S, pkO, pkI, pkAK, pkOCA, pkICA ) ]
+    variants (modulo AC)
+    1. nT    = nT.24
+       pkAK  = pkAK.25
+       sigT  = sigT.31
+       state = state.32
+       z     = verify(sigT.31, <'tpm-quote', nT.24, state.32>, pkAK.25)
+    
+    2. nT    = nT.29
+       pkAK  = pk(x.54)
+       sigT  = sign(<'tpm-quote', nT.29, state.37>, x.54)
+       state = state.37
+       z     = true
+  */
+
+rule (modulo E) Reveal_Outer_Device_Key:
+   [ !OuterDevice_Key( D, skO, certO, pkOCA ) ]
+  --[ RevealOuterKey( D, pk(skO) ) ]->
+   [ Out( skO ) ]
+
+  /* has exactly the trivial AC variant */
+
+rule (modulo E) Compromise_Outer_CA:
+   [ !OuterCA_Key( skOCA ) ]
+  --[ RevealOuterCA( pk(skOCA) ) ]->
+   [ Out( skOCA ) ]
+
+  /* has exactly the trivial AC variant */
+
+rule (modulo E) Reveal_Inner_Device_Key:
+   [ !InnerDevice_Key( D, skI, certI, pkICA ) ]
+  --[ RevealInnerKey( D, pk(skI) ) ]->
+   [ Out( skI ) ]
+
+  /* has exactly the trivial AC variant */
+
+rule (modulo E) Compromise_Inner_CA:
+   [ !InnerCA_Key( skICA ) ]
+  --[ RevealInnerCA( pk(skICA) ) ]->
+   [ Out( skICA ) ]
+
+  /* has exactly the trivial AC variant */
+
+rule (modulo E) Reveal_TPM_AK:
+   [ !TPMKey( D, skAK ) ] --[ RevealAK( D, pk(skAK) ) ]-> [ Out( skAK ) ]
+
+  /* has exactly the trivial AC variant */
+
+lemma honest_outer_run:
+  exists-trace
+  "∃ GNB D S sid nO pkO pkOCA #rr #oC #oR #oA.
+    ((((((RegistrationRequest( D, S ) @ #rr) ∧
+         (OuterChallenge( GNB, sid, S, nO, pkOCA ) @ #oC)) ∧
+        (OuterResponse( D, nO, pkO, pkOCA ) @ #oR)) ∧
+       (OuterAccepted( GNB, sid, S, nO, pkO, pkOCA ) @ #oA)) ∧
+      (#rr < #oC)) ∧
+     (#oC < #oR)) ∧
+    (#oR < #oA)"
+/*
+guarded formula characterizing all satisfying traces:
+"∃ GNB D S sid nO pkO pkOCA #rr #oC #oR #oA.
+  (RegistrationRequest( D, S ) @ #rr) ∧
+  (OuterChallenge( GNB, sid, S, nO, pkOCA ) @ #oC) ∧
+  (OuterResponse( D, nO, pkO, pkOCA ) @ #oR) ∧
+  (OuterAccepted( GNB, sid, S, nO, pkO, pkOCA ) @ #oA)
+ ∧
+  (#rr < #oC) ∧ (#oC < #oR) ∧ (#oR < #oA)"
+*/
+simplify
+solve( !OuterCA_Public( pk(x) ) ▶₀ #oC )
+  case Setup_Outer_CA
+  solve( !OuterDevice_Key( $D, skO, certO, pk(~skOCA) ) ▶₀ #oR )
+    case Issue_Outer_Credential
+    solve( St_GNB_Wait( $GNB, ~sid, $S, ~nO, pk(~skOCA) ) ▶₀ #oA )
+      case GNB_Send_Outer_Challenge
+      solve( !KU( ~nO ) @ #vk.5 )
+        case GNB_Send_Outer_Challenge
+        solve( !KU( sign(<'outer-cert', pk(~skO)>, ~skOCA) ) @ #vk.11 )
+          case Issue_Outer_Credential
+          solve( !KU( sign(~nO, ~skO) ) @ #vk.12 )
+            case UE_Send_Outer_Response
+            solve( !KU( pk(~skO) ) @ #vk.12 )
+              case Issue_Outer_Credential
+              SOLVED // trace found
+            qed
+          qed
+        qed
+      qed
+    qed
+  qed
+qed
+
+lemma outer_authentication:
+  all-traces
+  "∀ GNB sid S nO pkO pkOCA #a.
+    (OuterAccepted( GNB, sid, S, nO, pkO, pkOCA ) @ #a) ⇒
+    (((∃ D #r. (OuterResponse( D, nO, pkO, pkOCA ) @ #r) ∧ (#r < #a)) ∨
+      (∃ D #k. (RevealOuterKey( D, pkO ) @ #k) ∧ (#k < #a))) ∨
+     (∃ #k. (RevealOuterCA( pkOCA ) @ #k) ∧ (#k < #a)))"
+/*
+guarded formula characterizing all counter-examples:
+"∃ GNB sid S nO pkO pkOCA #a.
+  (OuterAccepted( GNB, sid, S, nO, pkO, pkOCA ) @ #a)
+ ∧
+  (∀ D #r. (OuterResponse( D, nO, pkO, pkOCA ) @ #r) ⇒ ¬(#r < #a)) ∧
+  (∀ D #k. (RevealOuterKey( D, pkO ) @ #k) ⇒ ¬(#k < #a)) ∧
+  (∀ #k. (RevealOuterCA( pkOCA ) @ #k) ⇒ ¬(#k < #a))"
+*/
+simplify
+solve( St_GNB_Wait( GNB, sid, S, nO, pk(x) ) ▶₀ #a )
+  case GNB_Send_Outer_Challenge
+  solve( !KU( sign(<'outer-cert', pk(x)>, ~skOCA) ) @ #vk.5 )
+    case Issue_Outer_Credential
+    solve( !KU( sign(~nO, ~skO) ) @ #vk.6 )
+      case UE_Send_Outer_Response
+      by contradiction /* from formulas */
+    next
+      case c_sign
+      solve( !KU( ~skO ) @ #vk.11 )
+        case Reveal_Outer_Device_Key
+        by contradiction /* from formulas */
+      qed
+    qed
+  next
+    case UE_Send_Outer_Response
+    solve( !KU( sign(~nO, ~skO) ) @ #vk.6 )
+      case UE_Send_Outer_Response
+      by contradiction /* from formulas */
+    next
+      case c_sign
+      solve( !KU( ~skO ) @ #vk.14 )
+        case Reveal_Outer_Device_Key
+        by contradiction /* from formulas */
+      qed
+    qed
+  next
+    case c_sign
+    solve( !KU( ~skOCA ) @ #vk.11 )
+      case Compromise_Outer_CA
+      by contradiction /* from formulas */
+    qed
+  qed
+qed
+
+lemma outer_replay_resistance:
+  all-traces
+  "∀ GNB sid S nO pkO pkOCA #a.
+    (OuterAccepted( GNB, sid, S, nO, pkO, pkOCA ) @ #a) ⇒
+    (((∃ D #c #r.
+        (((OuterChallenge( GNB, sid, S, nO, pkOCA ) @ #c) ∧
+          (OuterResponse( D, nO, pkO, pkOCA ) @ #r)) ∧
+         (#c < #r)) ∧
+        (#r < #a)) ∨
+      (∃ D #k. (RevealOuterKey( D, pkO ) @ #k) ∧ (#k < #a))) ∨
+     (∃ #k. (RevealOuterCA( pkOCA ) @ #k) ∧ (#k < #a)))"
+/*
+guarded formula characterizing all counter-examples:
+"∃ GNB sid S nO pkO pkOCA #a.
+  (OuterAccepted( GNB, sid, S, nO, pkO, pkOCA ) @ #a)
+ ∧
+  (∀ D #c #r.
+    (OuterChallenge( GNB, sid, S, nO, pkOCA ) @ #c) ∧
+    (OuterResponse( D, nO, pkO, pkOCA ) @ #r)
+   ⇒
+    ((¬(#c < #r)) ∨ (¬(#r < #a)))) ∧
+  (∀ D #k. (RevealOuterKey( D, pkO ) @ #k) ⇒ ¬(#k < #a)) ∧
+  (∀ #k. (RevealOuterCA( pkOCA ) @ #k) ⇒ ¬(#k < #a))"
+*/
+simplify
+solve( St_GNB_Wait( GNB, sid, S, nO, pk(x) ) ▶₀ #a )
+  case GNB_Send_Outer_Challenge
+  solve( !KU( sign(<'outer-cert', pk(x)>, ~skOCA) ) @ #vk.5 )
+    case Issue_Outer_Credential
+    solve( !KU( sign(~nO, ~skO) ) @ #vk.6 )
+      case UE_Send_Outer_Response
+      by contradiction /* from formulas */
+    next
+      case c_sign
+      solve( !KU( ~skO ) @ #vk.11 )
+        case Reveal_Outer_Device_Key
+        by contradiction /* from formulas */
+      qed
+    qed
+  next
+    case UE_Send_Outer_Response
+    solve( !KU( sign(~nO, ~skO) ) @ #vk.6 )
+      case UE_Send_Outer_Response
+      by contradiction /* from formulas */
+    next
+      case c_sign
+      solve( !KU( ~skO ) @ #vk.14 )
+        case Reveal_Outer_Device_Key
+        by contradiction /* from formulas */
+      qed
+    qed
+  next
+    case c_sign
+    solve( !KU( ~skOCA ) @ #vk.11 )
+      case Compromise_Outer_CA
+      by contradiction /* from formulas */
+    qed
+  qed
+qed
+
+lemma honest_dual_pki_run:
+  exists-trace
+  "∃ GNB AMF D S sid nO nI pkO pkI pkOCA pkICA #rr #oC #oR #oA #iC #iR #iA.
+    ((((((((((((RegistrationRequest( D, S ) @ #rr) ∧
+               (OuterChallenge( GNB, sid, S, nO, pkOCA ) @ #oC)) ∧
+              (OuterResponse( D, nO, pkO, pkOCA ) @ #oR)) ∧
+             (OuterAccepted( GNB, sid, S, nO, pkO, pkOCA ) @ #oA)) ∧
+            (InnerChallenge( AMF, sid, S, nI, pkICA ) @ #iC)) ∧
+           (InnerResponse( D, nI, pkI, pkICA ) @ #iR)) ∧
+          (InnerAccepted( AMF, sid, S, nI, pkI, pkICA ) @ #iA)) ∧
+         (#rr < #oC)) ∧
+        (#oC < #oR)) ∧
+       (#oR < #oA)) ∧
+      (#oA < #iC)) ∧
+     (#iC < #iR)) ∧
+    (#iR < #iA)"
+/*
+guarded formula characterizing all satisfying traces:
+"∃ GNB AMF D S sid nO nI pkO pkI pkOCA pkICA #rr #oC #oR #oA #iC #iR #iA.
+  (RegistrationRequest( D, S ) @ #rr) ∧
+  (OuterChallenge( GNB, sid, S, nO, pkOCA ) @ #oC) ∧
+  (OuterResponse( D, nO, pkO, pkOCA ) @ #oR) ∧
+  (OuterAccepted( GNB, sid, S, nO, pkO, pkOCA ) @ #oA) ∧
+  (InnerChallenge( AMF, sid, S, nI, pkICA ) @ #iC) ∧
+  (InnerResponse( D, nI, pkI, pkICA ) @ #iR) ∧
+  (InnerAccepted( AMF, sid, S, nI, pkI, pkICA ) @ #iA)
+ ∧
+  (#rr < #oC) ∧
+  (#oC < #oR) ∧
+  (#oR < #oA) ∧
+  (#oA < #iC) ∧
+  (#iC < #iR) ∧
+  (#iR < #iA)"
+*/
+simplify
+solve( !OuterCA_Public( pk(x) ) ▶₀ #oC )
+  case Setup_Outer_CA
+  solve( !OuterDevice_Key( $D, skO, certO, pk(~skOCA) ) ▶₀ #oR )
+    case Issue_Outer_Credential
+    solve( St_GNB_Wait( $GNB.1, ~sid, $S, ~nO, pk(~skOCA) ) ▶₀ #oA )
+      case GNB_Send_Outer_Challenge
+      solve( St_Outer_Passed( GNB, ~sid, $S, pkO.1, pkOCA.1 ) ▶₀ #iC )
+        case GNB_Verify_Outer_Response
+        solve( !InnerCA_Public( pk(x) ) ▶₁ #iC )
+          case Setup_Inner_CA
+          solve( !InnerDevice_Key( $D, skI, certI, pk(~skICA) ) ▶₀ #iR )
+            case Issue_Inner_Credential
+            solve( St_AMF_Wait_Inner( $AMF, ~sid, $S, ~nI, pk(~skICA), pkO, pkOCA
+                   ) ▶₀ #iA )
+              case AMF_Send_Inner_Challenge
+              solve( !KU( ~nO ) @ #vk.5 )
+                case GNB_Send_Outer_Challenge
+                solve( !KU( ~nI ) @ #vk.15 )
+                  case AMF_Send_Inner_Challenge
+                  solve( !KU( sign(<'outer-cert', pk(~skO)>, ~skOCA) ) @ #vk.12 )
+                    case Issue_Outer_Credential
+                    solve( !KU( sign(~nO, ~skO) ) @ #vk.14 )
+                      case UE_Send_Outer_Response
+                      solve( !KU( sign(<'inner-cert', pk(~skI)>, ~skICA) ) @ #vk.21 )
+                        case Issue_Inner_Credential
+                        solve( !KU( sign(~nI, ~skI) ) @ #vk.22 )
+                          case UE_Send_Inner_Response
+                          solve( !KU( pk(~skO) ) @ #vk.17 )
+                            case Issue_Outer_Credential
+                            solve( !KU( pk(~skI) ) @ #vk.22 )
+                              case Issue_Inner_Credential
+                              SOLVED // trace found
+                            qed
+                          qed
+                        qed
+                      qed
+                    qed
+                  qed
+                qed
+              qed
+            qed
+          qed
+        qed
+      qed
+    qed
+  qed
+qed
+
+lemma dual_pki_requires_outer_then_inner:
+  all-traces
+  "∀ AMF sid S nI pkI pkICA #i.
+    (InnerAccepted( AMF, sid, S, nI, pkI, pkICA ) @ #i) ⇒
+    (∃ GNB nO pkO pkOCA #o.
+      (OuterAccepted( GNB, sid, S, nO, pkO, pkOCA ) @ #o) ∧ (#o < #i))"
+/*
+guarded formula characterizing all counter-examples:
+"∃ AMF sid S nI pkI pkICA #i.
+  (InnerAccepted( AMF, sid, S, nI, pkI, pkICA ) @ #i)
+ ∧
+  ∀ GNB nO pkO pkOCA #o.
+   (OuterAccepted( GNB, sid, S, nO, pkO, pkOCA ) @ #o) ⇒ ¬(#o < #i)"
+*/
+simplify
+solve( St_AMF_Wait_Inner( AMF, sid, S, nI, pk(x), pkO, pkOCA ) ▶₀ #i )
+  case AMF_Send_Inner_Challenge
+  by contradiction /* from formulas */
+qed
+
+lemma dual_pki_outer_authentication:
+  all-traces
+  "∀ AMF sid S nI pkI pkICA #i.
+    (InnerAccepted( AMF, sid, S, nI, pkI, pkICA ) @ #i) ⇒
+    (((∃ GNB D nO pkO pkOCA #o #r.
+        (((OuterAccepted( GNB, sid, S, nO, pkO, pkOCA ) @ #o) ∧
+          (OuterResponse( D, nO, pkO, pkOCA ) @ #r)) ∧
+         (#r < #o)) ∧
+        (#o < #i)) ∨
+      (∃ GNB D nO pkO pkOCA #o #k.
+        (((OuterAccepted( GNB, sid, S, nO, pkO, pkOCA ) @ #o) ∧
+          (RevealOuterKey( D, pkO ) @ #k)) ∧
+         (#k < #o)) ∧
+        (#o < #i))) ∨
+     (∃ GNB nO pkO pkOCA #o #k.
+       (((OuterAccepted( GNB, sid, S, nO, pkO, pkOCA ) @ #o) ∧
+         (RevealOuterCA( pkOCA ) @ #k)) ∧
+        (#k < #o)) ∧
+       (#o < #i)))"
+/*
+guarded formula characterizing all counter-examples:
+"∃ AMF sid S nI pkI pkICA #i.
+  (InnerAccepted( AMF, sid, S, nI, pkI, pkICA ) @ #i)
+ ∧
+  (∀ GNB D nO pkO pkOCA #o #r.
+    (OuterAccepted( GNB, sid, S, nO, pkO, pkOCA ) @ #o) ∧
+    (OuterResponse( D, nO, pkO, pkOCA ) @ #r)
+   ⇒
+    ((¬(#r < #o)) ∨ (¬(#o < #i)))) ∧
+  (∀ GNB D nO pkO pkOCA #o #k.
+    (OuterAccepted( GNB, sid, S, nO, pkO, pkOCA ) @ #o) ∧
+    (RevealOuterKey( D, pkO ) @ #k)
+   ⇒
+    ((¬(#k < #o)) ∨ (¬(#o < #i)))) ∧
+  (∀ GNB nO pkO pkOCA #o #k.
+    (OuterAccepted( GNB, sid, S, nO, pkO, pkOCA ) @ #o) ∧
+    (RevealOuterCA( pkOCA ) @ #k)
+   ⇒
+    ((¬(#k < #o)) ∨ (¬(#o < #i))))"
+*/
+simplify
+solve( St_AMF_Wait_Inner( AMF, sid, S, nI, pk(x), pkO, pkOCA ) ▶₀ #i )
+  case AMF_Send_Inner_Challenge
+  solve( !KU( sign(<'inner-cert', pk(x.1)>, ~skICA) ) @ #vk.5 )
+    case Issue_Inner_Credential
+    solve( !KU( sign(~nI, ~skI) ) @ #vk.6 )
+      case UE_Send_Inner_Response
+      solve( !KU( sign(<'outer-cert', pk(x)>, ~skOCA) ) @ #vk.12 )
+        case Issue_Outer_Credential
+        solve( !KU( sign(~nO, ~skO) ) @ #vk.13 )
+          case UE_Send_Outer_Response
+          by contradiction /* from formulas */
+        next
+          case c_sign
+          solve( !KU( ~skO ) @ #vk.21 )
+            case Reveal_Outer_Device_Key
+            by contradiction /* from formulas */
+          qed
+        qed
+      next
+        case UE_Send_Outer_Response
+        solve( !KU( sign(~nO, ~skO) ) @ #vk.13 )
+          case UE_Send_Outer_Response
+          by contradiction /* from formulas */
+        next
+          case c_sign
+          solve( !KU( ~skO ) @ #vk.24 )
+            case Reveal_Outer_Device_Key
+            by contradiction /* from formulas */
+          qed
+        qed
+      next
+        case c_sign
+        solve( !KU( ~skOCA ) @ #vk.21 )
+          case Compromise_Outer_CA
+          by contradiction /* from formulas */
+        qed
+      qed
+    next
+      case c_sign
+      solve( !KU( ~skI ) @ #vk.18 )
+        case Reveal_Inner_Device_Key
+        solve( !KU( sign(<'outer-cert', pk(x)>, ~skOCA) ) @ #vk.13 )
+          case Issue_Outer_Credential
+          solve( !KU( sign(~nO, ~skO) ) @ #vk.14 )
+            case UE_Send_Outer_Response
+            by contradiction /* from formulas */
+          next
+            case c_sign
+            solve( !KU( ~skO ) @ #vk.20 )
+              case Reveal_Outer_Device_Key
+              by contradiction /* from formulas */
+            qed
+          qed
+        next
+          case UE_Send_Outer_Response
+          solve( !KU( sign(~nO, ~skO) ) @ #vk.14 )
+            case UE_Send_Outer_Response
+            by contradiction /* from formulas */
+          next
+            case c_sign
+            solve( !KU( ~skO ) @ #vk.23 )
+              case Reveal_Outer_Device_Key
+              by contradiction /* from formulas */
+            qed
+          qed
+        next
+          case c_sign
+          solve( !KU( ~skOCA ) @ #vk.20 )
+            case Compromise_Outer_CA
+            by contradiction /* from formulas */
+          qed
+        qed
+      qed
+    qed
+  next
+    case UE_Send_Inner_Response
+    solve( !KU( sign(~nI, ~skI) ) @ #vk.6 )
+      case UE_Send_Inner_Response
+      solve( !KU( sign(<'outer-cert', pk(x)>, ~skOCA) ) @ #vk.12 )
+        case Issue_Outer_Credential
+        solve( !KU( sign(~nO, ~skO) ) @ #vk.13 )
+          case UE_Send_Outer_Response
+          by contradiction /* from formulas */
+        next
+          case c_sign
+          solve( !KU( ~skO ) @ #vk.23 )
+            case Reveal_Outer_Device_Key
+            by contradiction /* from formulas */
+          qed
+        qed
+      next
+        case UE_Send_Outer_Response
+        solve( !KU( sign(~nO, ~skO) ) @ #vk.13 )
+          case UE_Send_Outer_Response
+          by contradiction /* from formulas */
+        next
+          case c_sign
+          solve( !KU( ~skO ) @ #vk.26 )
+            case Reveal_Outer_Device_Key
+            by contradiction /* from formulas */
+          qed
+        qed
+      next
+        case c_sign
+        solve( !KU( ~skOCA ) @ #vk.23 )
+          case Compromise_Outer_CA
+          by contradiction /* from formulas */
+        qed
+      qed
+    next
+      case c_sign
+      solve( !KU( ~skI ) @ #vk.21 )
+        case Reveal_Inner_Device_Key
+        solve( !KU( sign(<'outer-cert', pk(x)>, ~skOCA) ) @ #vk.13 )
+          case Issue_Outer_Credential
+          solve( !KU( sign(~nO, ~skO) ) @ #vk.14 )
+            case UE_Send_Outer_Response
+            by contradiction /* from formulas */
+          next
+            case c_sign
+            solve( !KU( ~skO ) @ #vk.23 )
+              case Reveal_Outer_Device_Key
+              by contradiction /* from formulas */
+            qed
+          qed
+        next
+          case UE_Send_Outer_Response
+          solve( !KU( sign(~nO, ~skO) ) @ #vk.14 )
+            case UE_Send_Outer_Response
+            by contradiction /* from formulas */
+          next
+            case c_sign
+            solve( !KU( ~skO ) @ #vk.26 )
+              case Reveal_Outer_Device_Key
+              by contradiction /* from formulas */
+            qed
+          qed
+        next
+          case c_sign
+          solve( !KU( ~skOCA ) @ #vk.23 )
+            case Compromise_Outer_CA
+            by contradiction /* from formulas */
+          qed
+        qed
+      qed
+    qed
+  next
+    case c_sign
+    solve( !KU( ~skICA ) @ #vk.18 )
+      case Compromise_Inner_CA
+      solve( !KU( sign(~nI, x.1) ) @ #vk.8 )
+        case UE_Send_Inner_Response
+        solve( !KU( sign(<'outer-cert', pk(x)>, ~skOCA) ) @ #vk.14 )
+          case Issue_Outer_Credential
+          solve( !KU( sign(~nO, ~skO) ) @ #vk.15 )
+            case UE_Send_Outer_Response
+            by contradiction /* from formulas */
+          next
+            case c_sign
+            solve( !KU( ~skO ) @ #vk.24 )
+              case Reveal_Outer_Device_Key
+              by contradiction /* from formulas */
+            qed
+          qed
+        next
+          case UE_Send_Outer_Response
+          solve( !KU( sign(~nO, ~skO) ) @ #vk.15 )
+            case UE_Send_Outer_Response
+            by contradiction /* from formulas */
+          next
+            case c_sign
+            solve( !KU( ~skO ) @ #vk.27 )
+              case Reveal_Outer_Device_Key
+              by contradiction /* from formulas */
+            qed
+          qed
+        next
+          case c_sign
+          solve( !KU( ~skOCA ) @ #vk.24 )
+            case Compromise_Outer_CA
+            by contradiction /* from formulas */
+          qed
+        qed
+      next
+        case UE_Send_Outer_Response
+        solve( !KU( sign(<'outer-cert', pk(x)>, ~skOCA) ) @ #vk.14 )
+          case Issue_Outer_Credential
+          solve( !KU( sign(~nO, ~skO) ) @ #vk.15 )
+            case UE_Send_Outer_Response
+            by contradiction /* from formulas */
+          next
+            case c_sign
+            solve( !KU( ~skO ) @ #vk.24 )
+              case Reveal_Outer_Device_Key
+              by contradiction /* from formulas */
+            qed
+          qed
+        next
+          case UE_Send_Outer_Response
+          solve( !KU( sign(~nO, ~skO) ) @ #vk.15 )
+            case UE_Send_Outer_Response
+            by contradiction /* from formulas */
+          next
+            case c_sign
+            solve( !KU( ~skO ) @ #vk.26 )
+              case Reveal_Outer_Device_Key
+              by contradiction /* from formulas */
+            qed
+          qed
+        next
+          case c_sign
+          solve( !KU( ~skOCA ) @ #vk.24 )
+            case Compromise_Outer_CA
+            by contradiction /* from formulas */
+          qed
+        qed
+      next
+        case c_sign
+        solve( !KU( sign(<'outer-cert', pk(x)>, ~skOCA) ) @ #vk.14 )
+          case Issue_Outer_Credential
+          solve( !KU( sign(~nO, ~skO) ) @ #vk.15 )
+            case UE_Send_Outer_Response
+            by contradiction /* from formulas */
+          next
+            case c_sign
+            solve( !KU( ~skO ) @ #vk.23 )
+              case Reveal_Outer_Device_Key
+              by contradiction /* from formulas */
+            qed
+          qed
+        next
+          case UE_Send_Outer_Response
+          solve( !KU( sign(~nO, ~skO) ) @ #vk.15 )
+            case UE_Send_Outer_Response
+            by contradiction /* from formulas */
+          next
+            case c_sign
+            solve( !KU( ~skO ) @ #vk.26 )
+              case Reveal_Outer_Device_Key
+              by contradiction /* from formulas */
+            qed
+          qed
+        next
+          case c_sign
+          solve( !KU( ~skOCA ) @ #vk.23 )
+            case Compromise_Outer_CA
+            by contradiction /* from formulas */
+          qed
+        qed
+      qed
+    qed
+  qed
+qed
+
+lemma dual_pki_inner_authentication:
+  all-traces
+  "∀ AMF sid S nI pkI pkICA #i.
+    (InnerAccepted( AMF, sid, S, nI, pkI, pkICA ) @ #i) ⇒
+    (((∃ D #r. (InnerResponse( D, nI, pkI, pkICA ) @ #r) ∧ (#r < #i)) ∨
+      (∃ D #k. (RevealInnerKey( D, pkI ) @ #k) ∧ (#k < #i))) ∨
+     (∃ #k. (RevealInnerCA( pkICA ) @ #k) ∧ (#k < #i)))"
+/*
+guarded formula characterizing all counter-examples:
+"∃ AMF sid S nI pkI pkICA #i.
+  (InnerAccepted( AMF, sid, S, nI, pkI, pkICA ) @ #i)
+ ∧
+  (∀ D #r. (InnerResponse( D, nI, pkI, pkICA ) @ #r) ⇒ ¬(#r < #i)) ∧
+  (∀ D #k. (RevealInnerKey( D, pkI ) @ #k) ⇒ ¬(#k < #i)) ∧
+  (∀ #k. (RevealInnerCA( pkICA ) @ #k) ⇒ ¬(#k < #i))"
+*/
+simplify
+solve( St_AMF_Wait_Inner( AMF, sid, S, nI, pk(x), pkO, pkOCA ) ▶₀ #i )
+  case AMF_Send_Inner_Challenge
+  solve( !KU( sign(<'inner-cert', pk(x.1)>, ~skICA) ) @ #vk.5 )
+    case Issue_Inner_Credential
+    solve( !KU( sign(~nI, ~skI) ) @ #vk.6 )
+      case UE_Send_Inner_Response
+      by contradiction /* from formulas */
+    next
+      case c_sign
+      solve( !KU( ~skI ) @ #vk.18 )
+        case Reveal_Inner_Device_Key
+        by contradiction /* from formulas */
+      qed
+    qed
+  next
+    case UE_Send_Inner_Response
+    solve( !KU( sign(~nI, ~skI) ) @ #vk.6 )
+      case UE_Send_Inner_Response
+      by contradiction /* from formulas */
+    next
+      case c_sign
+      solve( !KU( ~skI ) @ #vk.21 )
+        case Reveal_Inner_Device_Key
+        by contradiction /* from formulas */
+      qed
+    qed
+  next
+    case c_sign
+    solve( !KU( ~skICA ) @ #vk.18 )
+      case Compromise_Inner_CA
+      by contradiction /* from formulas */
+    qed
+  qed
+qed
+
+lemma inner_replay_resistance:
+  all-traces
+  "∀ AMF sid S nI pkI pkICA #i.
+    (InnerAccepted( AMF, sid, S, nI, pkI, pkICA ) @ #i) ⇒
+    (((∃ D #c #r.
+        (((InnerChallenge( AMF, sid, S, nI, pkICA ) @ #c) ∧
+          (InnerResponse( D, nI, pkI, pkICA ) @ #r)) ∧
+         (#c < #r)) ∧
+        (#r < #i)) ∨
+      (∃ D #k. (RevealInnerKey( D, pkI ) @ #k) ∧ (#k < #i))) ∨
+     (∃ #k. (RevealInnerCA( pkICA ) @ #k) ∧ (#k < #i)))"
+/*
+guarded formula characterizing all counter-examples:
+"∃ AMF sid S nI pkI pkICA #i.
+  (InnerAccepted( AMF, sid, S, nI, pkI, pkICA ) @ #i)
+ ∧
+  (∀ D #c #r.
+    (InnerChallenge( AMF, sid, S, nI, pkICA ) @ #c) ∧
+    (InnerResponse( D, nI, pkI, pkICA ) @ #r)
+   ⇒
+    ((¬(#c < #r)) ∨ (¬(#r < #i)))) ∧
+  (∀ D #k. (RevealInnerKey( D, pkI ) @ #k) ⇒ ¬(#k < #i)) ∧
+  (∀ #k. (RevealInnerCA( pkICA ) @ #k) ⇒ ¬(#k < #i))"
+*/
+simplify
+solve( St_AMF_Wait_Inner( AMF, sid, S, nI, pk(x), pkO, pkOCA ) ▶₀ #i )
+  case AMF_Send_Inner_Challenge
+  solve( !KU( sign(<'inner-cert', pk(x.1)>, ~skICA) ) @ #vk.5 )
+    case Issue_Inner_Credential
+    solve( !KU( sign(~nI, ~skI) ) @ #vk.6 )
+      case UE_Send_Inner_Response
+      by contradiction /* from formulas */
+    next
+      case c_sign
+      solve( !KU( ~skI ) @ #vk.18 )
+        case Reveal_Inner_Device_Key
+        by contradiction /* from formulas */
+      qed
+    qed
+  next
+    case UE_Send_Inner_Response
+    solve( !KU( sign(~nI, ~skI) ) @ #vk.6 )
+      case UE_Send_Inner_Response
+      by contradiction /* from formulas */
+    next
+      case c_sign
+      solve( !KU( ~skI ) @ #vk.21 )
+        case Reveal_Inner_Device_Key
+        by contradiction /* from formulas */
+      qed
+    qed
+  next
+    case c_sign
+    solve( !KU( ~skICA ) @ #vk.18 )
+      case Compromise_Inner_CA
+      by contradiction /* from formulas */
+    qed
+  qed
+qed
+
+lemma outer_ca_compromise_alone_insufficient:
+  all-traces
+  "∀ AMF sid S nI pkI pkICA #i.
+    ((InnerAccepted( AMF, sid, S, nI, pkI, pkICA ) @ #i) ∧
+     (∃ GNB nO pkO pkOCA #o #co.
+       (((OuterAccepted( GNB, sid, S, nO, pkO, pkOCA ) @ #o) ∧
+         (RevealOuterCA( pkOCA ) @ #co)) ∧
+        (#o < #i)) ∧
+       (#co < #i))) ⇒
+    (((∃ D #r. (InnerResponse( D, nI, pkI, pkICA ) @ #r) ∧ (#r < #i)) ∨
+      (∃ D #k. (RevealInnerKey( D, pkI ) @ #k) ∧ (#k < #i))) ∨
+     (∃ #k. (RevealInnerCA( pkICA ) @ #k) ∧ (#k < #i)))"
+/*
+guarded formula characterizing all counter-examples:
+"∃ AMF sid S nI pkI pkICA #i.
+  (InnerAccepted( AMF, sid, S, nI, pkI, pkICA ) @ #i)
+ ∧
+  (∃ GNB nO pkO pkOCA #o #co.
+    (OuterAccepted( GNB, sid, S, nO, pkO, pkOCA ) @ #o) ∧
+    (RevealOuterCA( pkOCA ) @ #co)
+   ∧
+    (#o < #i) ∧ (#co < #i)) ∧
+  (∀ D #r. (InnerResponse( D, nI, pkI, pkICA ) @ #r) ⇒ ¬(#r < #i)) ∧
+  (∀ D #k. (RevealInnerKey( D, pkI ) @ #k) ⇒ ¬(#k < #i)) ∧
+  (∀ #k. (RevealInnerCA( pkICA ) @ #k) ⇒ ¬(#k < #i))"
+*/
+simplify
+solve( St_AMF_Wait_Inner( AMF, sid, S, nI, pk(x), pkO, pkOCA ) ▶₀ #i )
+  case AMF_Send_Inner_Challenge
+  solve( St_GNB_Wait( GNB, ~sid, S, nO, pk(skOCA) ) ▶₀ #o )
+    case GNB_Send_Outer_Challenge
+    solve( !OuterCA_Key( ~skOCA ) ▶₀ #co )
+      case Setup_Outer_CA
+      solve( !KU( sign(<'inner-cert', pk(x.1)>, ~skICA) ) @ #vk.5 )
+        case Issue_Inner_Credential
+        solve( !KU( sign(~nI, ~skI) ) @ #vk.6 )
+          case UE_Send_Inner_Response
+          by contradiction /* from formulas */
+        next
+          case c_sign
+          solve( !KU( ~skI ) @ #vk.18 )
+            case Reveal_Inner_Device_Key
+            by contradiction /* from formulas */
+          qed
+        qed
+      next
+        case UE_Send_Inner_Response
+        solve( !KU( sign(~nI, ~skI) ) @ #vk.6 )
+          case UE_Send_Inner_Response
+          by contradiction /* from formulas */
+        next
+          case c_sign
+          solve( !KU( ~skI ) @ #vk.21 )
+            case Reveal_Inner_Device_Key
+            by contradiction /* from formulas */
+          qed
+        qed
+      next
+        case c_sign
+        solve( !KU( ~skICA ) @ #vk.18 )
+          case Compromise_Inner_CA
+          by contradiction /* from formulas */
+        qed
+      qed
+    qed
+  qed
+qed
+
+lemma inner_ca_compromise_alone_insufficient:
+  all-traces
+  "∀ AMF sid S nI pkI pkICA #i #ci.
+    (((InnerAccepted( AMF, sid, S, nI, pkI, pkICA ) @ #i) ∧
+      (RevealInnerCA( pkICA ) @ #ci)) ∧
+     (#ci < #i)) ⇒
+    (((∃ GNB D nO pkO pkOCA #o #r.
+        (((OuterAccepted( GNB, sid, S, nO, pkO, pkOCA ) @ #o) ∧
+          (OuterResponse( D, nO, pkO, pkOCA ) @ #r)) ∧
+         (#r < #o)) ∧
+        (#o < #i)) ∨
+      (∃ GNB D nO pkO pkOCA #o #k.
+        (((OuterAccepted( GNB, sid, S, nO, pkO, pkOCA ) @ #o) ∧
+          (RevealOuterKey( D, pkO ) @ #k)) ∧
+         (#k < #o)) ∧
+        (#o < #i))) ∨
+     (∃ GNB nO pkO pkOCA #o #k.
+       (((OuterAccepted( GNB, sid, S, nO, pkO, pkOCA ) @ #o) ∧
+         (RevealOuterCA( pkOCA ) @ #k)) ∧
+        (#k < #o)) ∧
+       (#o < #i)))"
+/*
+guarded formula characterizing all counter-examples:
+"∃ AMF sid S nI pkI pkICA #i #ci.
+  (InnerAccepted( AMF, sid, S, nI, pkI, pkICA ) @ #i) ∧
+  (RevealInnerCA( pkICA ) @ #ci)
+ ∧
+  (#ci < #i) ∧
+  (∀ GNB D nO pkO pkOCA #o #r.
+    (OuterAccepted( GNB, sid, S, nO, pkO, pkOCA ) @ #o) ∧
+    (OuterResponse( D, nO, pkO, pkOCA ) @ #r)
+   ⇒
+    ((¬(#r < #o)) ∨ (¬(#o < #i)))) ∧
+  (∀ GNB D nO pkO pkOCA #o #k.
+    (OuterAccepted( GNB, sid, S, nO, pkO, pkOCA ) @ #o) ∧
+    (RevealOuterKey( D, pkO ) @ #k)
+   ⇒
+    ((¬(#k < #o)) ∨ (¬(#o < #i)))) ∧
+  (∀ GNB nO pkO pkOCA #o #k.
+    (OuterAccepted( GNB, sid, S, nO, pkO, pkOCA ) @ #o) ∧
+    (RevealOuterCA( pkOCA ) @ #k)
+   ⇒
+    ((¬(#k < #o)) ∨ (¬(#o < #i))))"
+*/
+simplify
+solve( St_AMF_Wait_Inner( AMF, sid, S, nI, pk(skICA), pkO, pkOCA
+       ) ▶₀ #i )
+  case AMF_Send_Inner_Challenge
+  solve( !InnerCA_Key( ~skICA ) ▶₀ #ci )
+    case Setup_Inner_CA
+    solve( !KU( sign(<'inner-cert', pk(x.1)>, ~skICA) ) @ #vk.5 )
+      case Issue_Inner_Credential
+      solve( !KU( sign(~nI, ~skI) ) @ #vk.6 )
+        case UE_Send_Inner_Response
+        solve( !KU( sign(<'outer-cert', pk(x)>, ~skOCA) ) @ #vk.12 )
+          case Issue_Outer_Credential
+          solve( !KU( sign(~nO, ~skO) ) @ #vk.13 )
+            case UE_Send_Outer_Response
+            by contradiction /* from formulas */
+          next
+            case c_sign
+            solve( !KU( ~skO ) @ #vk.21 )
+              case Reveal_Outer_Device_Key
+              by contradiction /* from formulas */
+            qed
+          qed
+        next
+          case UE_Send_Outer_Response
+          solve( !KU( sign(~nO, ~skO) ) @ #vk.13 )
+            case UE_Send_Outer_Response
+            by contradiction /* from formulas */
+          next
+            case c_sign
+            solve( !KU( ~skO ) @ #vk.24 )
+              case Reveal_Outer_Device_Key
+              by contradiction /* from formulas */
+            qed
+          qed
+        next
+          case c_sign
+          solve( !KU( ~skOCA ) @ #vk.21 )
+            case Compromise_Outer_CA
+            by contradiction /* from formulas */
+          qed
+        qed
+      next
+        case c_sign
+        solve( !KU( ~skI ) @ #vk.18 )
+          case Reveal_Inner_Device_Key
+          solve( !KU( sign(<'outer-cert', pk(x)>, ~skOCA) ) @ #vk.13 )
+            case Issue_Outer_Credential
+            solve( !KU( sign(~nO, ~skO) ) @ #vk.14 )
+              case UE_Send_Outer_Response
+              by contradiction /* from formulas */
+            next
+              case c_sign
+              solve( !KU( ~skO ) @ #vk.20 )
+                case Reveal_Outer_Device_Key
+                by contradiction /* from formulas */
+              qed
+            qed
+          next
+            case UE_Send_Outer_Response
+            solve( !KU( sign(~nO, ~skO) ) @ #vk.14 )
+              case UE_Send_Outer_Response
+              by contradiction /* from formulas */
+            next
+              case c_sign
+              solve( !KU( ~skO ) @ #vk.23 )
+                case Reveal_Outer_Device_Key
+                by contradiction /* from formulas */
+              qed
+            qed
+          next
+            case c_sign
+            solve( !KU( ~skOCA ) @ #vk.20 )
+              case Compromise_Outer_CA
+              by contradiction /* from formulas */
+            qed
+          qed
+        qed
+      qed
+    next
+      case UE_Send_Inner_Response
+      solve( !KU( sign(~nI, ~skI) ) @ #vk.6 )
+        case UE_Send_Inner_Response
+        solve( !KU( sign(<'outer-cert', pk(x)>, ~skOCA) ) @ #vk.12 )
+          case Issue_Outer_Credential
+          solve( !KU( sign(~nO, ~skO) ) @ #vk.13 )
+            case UE_Send_Outer_Response
+            by contradiction /* from formulas */
+          next
+            case c_sign
+            solve( !KU( ~skO ) @ #vk.23 )
+              case Reveal_Outer_Device_Key
+              by contradiction /* from formulas */
+            qed
+          qed
+        next
+          case UE_Send_Outer_Response
+          solve( !KU( sign(~nO, ~skO) ) @ #vk.13 )
+            case UE_Send_Outer_Response
+            by contradiction /* from formulas */
+          next
+            case c_sign
+            solve( !KU( ~skO ) @ #vk.26 )
+              case Reveal_Outer_Device_Key
+              by contradiction /* from formulas */
+            qed
+          qed
+        next
+          case c_sign
+          solve( !KU( ~skOCA ) @ #vk.23 )
+            case Compromise_Outer_CA
+            by contradiction /* from formulas */
+          qed
+        qed
+      next
+        case c_sign
+        solve( !KU( ~skI ) @ #vk.21 )
+          case Reveal_Inner_Device_Key
+          solve( !KU( sign(<'outer-cert', pk(x)>, ~skOCA) ) @ #vk.13 )
+            case Issue_Outer_Credential
+            solve( !KU( sign(~nO, ~skO) ) @ #vk.14 )
+              case UE_Send_Outer_Response
+              by contradiction /* from formulas */
+            next
+              case c_sign
+              solve( !KU( ~skO ) @ #vk.23 )
+                case Reveal_Outer_Device_Key
+                by contradiction /* from formulas */
+              qed
+            qed
+          next
+            case UE_Send_Outer_Response
+            solve( !KU( sign(~nO, ~skO) ) @ #vk.14 )
+              case UE_Send_Outer_Response
+              by contradiction /* from formulas */
+            next
+              case c_sign
+              solve( !KU( ~skO ) @ #vk.26 )
+                case Reveal_Outer_Device_Key
+                by contradiction /* from formulas */
+              qed
+            qed
+          next
+            case c_sign
+            solve( !KU( ~skOCA ) @ #vk.23 )
+              case Compromise_Outer_CA
+              by contradiction /* from formulas */
+            qed
+          qed
+        qed
+      qed
+    next
+      case c_sign
+      solve( !KU( sign(~nI, x.1) ) @ #vk.7 )
+        case UE_Send_Inner_Response
+        solve( !KU( sign(<'outer-cert', pk(x)>, ~skOCA) ) @ #vk.13 )
+          case Issue_Outer_Credential
+          solve( !KU( sign(~nO, ~skO) ) @ #vk.14 )
+            case UE_Send_Outer_Response
+            by contradiction /* from formulas */
+          next
+            case c_sign
+            solve( !KU( ~skO ) @ #vk.24 )
+              case Reveal_Outer_Device_Key
+              by contradiction /* from formulas */
+            qed
+          qed
+        next
+          case UE_Send_Outer_Response
+          solve( !KU( sign(~nO, ~skO) ) @ #vk.14 )
+            case UE_Send_Outer_Response
+            by contradiction /* from formulas */
+          next
+            case c_sign
+            solve( !KU( ~skO ) @ #vk.27 )
+              case Reveal_Outer_Device_Key
+              by contradiction /* from formulas */
+            qed
+          qed
+        next
+          case c_sign
+          solve( !KU( ~skOCA ) @ #vk.24 )
+            case Compromise_Outer_CA
+            by contradiction /* from formulas */
+          qed
+        qed
+      next
+        case UE_Send_Outer_Response
+        solve( !KU( sign(<'outer-cert', pk(x)>, ~skOCA) ) @ #vk.13 )
+          case Issue_Outer_Credential
+          solve( !KU( sign(~nO, ~skO) ) @ #vk.14 )
+            case UE_Send_Outer_Response
+            by contradiction /* from formulas */
+          next
+            case c_sign
+            solve( !KU( ~skO ) @ #vk.24 )
+              case Reveal_Outer_Device_Key
+              by contradiction /* from formulas */
+            qed
+          qed
+        next
+          case UE_Send_Outer_Response
+          solve( !KU( sign(~nO, ~skO) ) @ #vk.14 )
+            case UE_Send_Outer_Response
+            by contradiction /* from formulas */
+          next
+            case c_sign
+            solve( !KU( ~skO ) @ #vk.26 )
+              case Reveal_Outer_Device_Key
+              by contradiction /* from formulas */
+            qed
+          qed
+        next
+          case c_sign
+          solve( !KU( ~skOCA ) @ #vk.24 )
+            case Compromise_Outer_CA
+            by contradiction /* from formulas */
+          qed
+        qed
+      next
+        case c_sign
+        solve( !KU( sign(<'outer-cert', pk(x)>, ~skOCA) ) @ #vk.13 )
+          case Issue_Outer_Credential
+          solve( !KU( sign(~nO, ~skO) ) @ #vk.14 )
+            case UE_Send_Outer_Response
+            by contradiction /* from formulas */
+          next
+            case c_sign
+            solve( !KU( ~skO ) @ #vk.23 )
+              case Reveal_Outer_Device_Key
+              by contradiction /* from formulas */
+            qed
+          qed
+        next
+          case UE_Send_Outer_Response
+          solve( !KU( sign(~nO, ~skO) ) @ #vk.14 )
+            case UE_Send_Outer_Response
+            by contradiction /* from formulas */
+          next
+            case c_sign
+            solve( !KU( ~skO ) @ #vk.26 )
+              case Reveal_Outer_Device_Key
+              by contradiction /* from formulas */
+            qed
+          qed
+        next
+          case c_sign
+          solve( !KU( ~skOCA ) @ #vk.23 )
+            case Compromise_Outer_CA
+            by contradiction /* from formulas */
+          qed
+        qed
+      qed
+    qed
+  qed
+qed
+
+lemma same_leaf_requires_ca_compromise:
+  all-traces
+  "∀ AMF sid S nI pkX pkICA #i.
+    ((InnerAccepted( AMF, sid, S, nI, pkX, pkICA ) @ #i) ∧
+     (∃ GNB nO pkOCA #o.
+       (OuterAccepted( GNB, sid, S, nO, pkX, pkOCA ) @ #o) ∧ (#o < #i))) ⇒
+    ((∃ GNB nO pkOCA #o #k.
+       (((OuterAccepted( GNB, sid, S, nO, pkX, pkOCA ) @ #o) ∧ (#o < #i)) ∧
+        (RevealOuterCA( pkOCA ) @ #k)) ∧
+       (#k < #i)) ∨
+     (∃ GNB nO pkOCA #o #k.
+       (((OuterAccepted( GNB, sid, S, nO, pkX, pkOCA ) @ #o) ∧ (#o < #i)) ∧
+        (RevealInnerCA( pkICA ) @ #k)) ∧
+       (#k < #i)))"
+/*
+guarded formula characterizing all counter-examples:
+"∃ AMF sid S nI pkX pkICA #i.
+  (InnerAccepted( AMF, sid, S, nI, pkX, pkICA ) @ #i)
+ ∧
+  (∃ GNB nO pkOCA #o.
+    (OuterAccepted( GNB, sid, S, nO, pkX, pkOCA ) @ #o) ∧ #o < #i) ∧
+  (∀ GNB nO pkOCA #o #k.
+    (OuterAccepted( GNB, sid, S, nO, pkX, pkOCA ) @ #o) ∧
+    (RevealOuterCA( pkOCA ) @ #k)
+   ⇒
+    ((¬(#o < #i)) ∨ (¬(#k < #i)))) ∧
+  (∀ GNB nO pkOCA #o #k.
+    (OuterAccepted( GNB, sid, S, nO, pkX, pkOCA ) @ #o) ∧
+    (RevealInnerCA( pkICA ) @ #k)
+   ⇒
+    ((¬(#o < #i)) ∨ (¬(#k < #i))))"
+*/
+simplify
+solve( St_AMF_Wait_Inner( AMF, sid, S, nI, pk(x), pkO, pkOCA ) ▶₀ #i )
+  case AMF_Send_Inner_Challenge
+  solve( St_GNB_Wait( GNB, ~sid, S, nO, pk(x.2) ) ▶₀ #o )
+    case GNB_Send_Outer_Challenge
+    solve( !KU( sign(<'inner-cert', pk(x)>, ~skICA) ) @ #vk.8 )
+      case Issue_Inner_Credential
+      solve( !KU( sign(~nI, ~skI) ) @ #vk.9 )
+        case UE_Send_Inner_Response
+        solve( !KU( sign(<'outer-cert', pk(~skI)>, ~skOCA) ) @ #vk.11 )
+          case c_sign
+          solve( !KU( ~skOCA ) @ #vk.20 )
+            case Compromise_Outer_CA
+            by contradiction /* from formulas */
+          qed
+        qed
+      next
+        case c_sign
+        solve( !KU( ~skI ) @ #vk.17 )
+          case Reveal_Inner_Device_Key
+          solve( !KU( sign(<'outer-cert', pk(~skI)>, ~skOCA) ) @ #vk.12 )
+            case c_sign
+            solve( !KU( ~skOCA ) @ #vk.19 )
+              case Compromise_Outer_CA
+              by contradiction /* from formulas */
+            qed
+          qed
+        qed
+      qed
+    next
+      case UE_Send_Inner_Response
+      solve( !KU( sign(~nI, ~skI) ) @ #vk.9 )
+        case UE_Send_Inner_Response
+        solve( !KU( sign(<'outer-cert', pk(~skI)>, ~skOCA) ) @ #vk.11 )
+          case c_sign
+          solve( !KU( ~skOCA ) @ #vk.22 )
+            case Compromise_Outer_CA
+            by contradiction /* from formulas */
+          qed
+        qed
+      next
+        case c_sign
+        solve( !KU( ~skI ) @ #vk.20 )
+          case Reveal_Inner_Device_Key
+          solve( !KU( sign(<'outer-cert', pk(~skI)>, ~skOCA) ) @ #vk.12 )
+            case c_sign
+            solve( !KU( ~skOCA ) @ #vk.22 )
+              case Compromise_Outer_CA
+              by contradiction /* from formulas */
+            qed
+          qed
+        qed
+      qed
+    next
+      case c_sign
+      solve( !KU( ~skICA ) @ #vk.17 )
+        case Compromise_Inner_CA
+        by contradiction /* from formulas */
+      qed
+    qed
+  qed
+qed
+
+lemma honest_three_gate_run:
+  exists-trace
+  "∃ GNB AMF D S sid nO nI nT pkO pkI pkAK pkOCA pkICA #rr #oC #oR #oA #iC
+     #iR #iA #tC #tQ #a.
+    ((((((((((((((((((RegistrationRequest( D, S ) @ #rr) ∧
+                     (OuterChallenge( GNB, sid, S, nO, pkOCA ) @ #oC)) ∧
+                    (OuterResponse( D, nO, pkO, pkOCA ) @ #oR)) ∧
+                   (OuterAccepted( GNB, sid, S, nO, pkO, pkOCA ) @ #oA)) ∧
+                  (InnerChallenge( AMF, sid, S, nI, pkICA ) @ #iC)) ∧
+                 (InnerResponse( D, nI, pkI, pkICA ) @ #iR)) ∧
+                (InnerAccepted( AMF, sid, S, nI, pkI, pkICA ) @ #iA)) ∧
+               (TPMChallenge( AMF, sid, S, nT ) @ #tC)) ∧
+              (TPMQuote( D, nT, pkAK, 'good' ) @ #tQ)) ∧
+             (PreAuthPassed( AMF, sid, S, pkO, pkI, pkAK, pkOCA, pkICA ) @ #a)) ∧
+            (#rr < #oC)) ∧
+           (#oC < #oR)) ∧
+          (#oR < #oA)) ∧
+         (#oA < #iC)) ∧
+        (#iC < #iR)) ∧
+       (#iR < #iA)) ∧
+      (#iA < #tC)) ∧
+     (#tC < #tQ)) ∧
+    (#tQ < #a)"
+/*
+guarded formula characterizing all satisfying traces:
+"∃ GNB AMF D S sid nO nI nT pkO pkI pkAK pkOCA pkICA #rr #oC #oR #oA #iC
+   #iR #iA #tC #tQ #a.
+  (RegistrationRequest( D, S ) @ #rr) ∧
+  (OuterChallenge( GNB, sid, S, nO, pkOCA ) @ #oC) ∧
+  (OuterResponse( D, nO, pkO, pkOCA ) @ #oR) ∧
+  (OuterAccepted( GNB, sid, S, nO, pkO, pkOCA ) @ #oA) ∧
+  (InnerChallenge( AMF, sid, S, nI, pkICA ) @ #iC) ∧
+  (InnerResponse( D, nI, pkI, pkICA ) @ #iR) ∧
+  (InnerAccepted( AMF, sid, S, nI, pkI, pkICA ) @ #iA) ∧
+  (TPMChallenge( AMF, sid, S, nT ) @ #tC) ∧
+  (TPMQuote( D, nT, pkAK, 'good' ) @ #tQ) ∧
+  (PreAuthPassed( AMF, sid, S, pkO, pkI, pkAK, pkOCA, pkICA ) @ #a)
+ ∧
+  (#rr < #oC) ∧
+  (#oC < #oR) ∧
+  (#oR < #oA) ∧
+  (#oA < #iC) ∧
+  (#iC < #iR) ∧
+  (#iR < #iA) ∧
+  (#iA < #tC) ∧
+  (#tC < #tQ) ∧
+  (#tQ < #a)"
+*/
+simplify
+solve( !OuterCA_Public( pk(x) ) ▶₀ #oC )
+  case Setup_Outer_CA
+  solve( !OuterDevice_Key( $D, skO, certO, pk(~skOCA) ) ▶₀ #oR )
+    case Issue_Outer_Credential
+    solve( St_GNB_Wait( $GNB.1, ~sid, $S, ~nO, pk(~skOCA) ) ▶₀ #oA )
+      case GNB_Send_Outer_Challenge
+      solve( St_Outer_Passed( GNB, ~sid, $S, pkO.1, pkOCA.1 ) ▶₀ #iC )
+        case GNB_Verify_Outer_Response
+        solve( !InnerCA_Public( pk(x) ) ▶₁ #iC )
+          case Setup_Inner_CA
+          solve( !InnerDevice_Key( $D, skI, certI, pk(~skICA) ) ▶₀ #iR )
+            case Issue_Inner_Credential
+            solve( St_AMF_Wait_Inner( $AMF, ~sid, $S, ~nI, pk(~skICA), pkO, pkOCA
+                   ) ▶₀ #iA )
+              case AMF_Send_Inner_Challenge
+              solve( St_Inner_Passed( $AMF, ~sid, $S, pkO, pkI, pkOCA, pkICA ) ▶₀ #tC )
+                case AMF_Verify_Inner_Response
+                solve( !TPMKey( $D, skAK ) ▶₀ #tQ )
+                  case Enroll_TPM_Device
+                  solve( PlatformState( $D, pk(~skAK), 'good' ) ▶₁ #tQ )
+                    case Enroll_TPM_Device
+                    solve( St_AMF_Wait_TPM( $AMF, ~sid, $S, nT, pk(~skO), pk(~skI),
+                                            pk(~skOCA), pk(~skICA)
+                           ) ▶₀ #a )
+                      case AMF_Send_TPM_Challenge
+                      solve( !TPMEnrollment( $S, h(pk(~skAK)), 'good' ) ▶₁ #a )
+                        case Enroll_TPM_Device
+                        solve( !KU( ~nO ) @ #vk.5 )
+                          case GNB_Send_Outer_Challenge
+                          solve( !KU( ~nI ) @ #vk.15 )
+                            case AMF_Send_Inner_Challenge
+                            solve( !KU( ~nT ) @ #vk.25 )
+                              case AMF_Send_TPM_Challenge
+                              solve( !KU( sign(<'outer-cert', pk(~skO)>, ~skOCA) ) @ #vk.14 )
+                                case Issue_Outer_Credential
+                                solve( !KU( sign(~nO, ~skO) ) @ #vk.16 )
+                                  case UE_Send_Outer_Response
+                                  solve( !KU( sign(<'inner-cert', pk(~skI)>, ~skICA) ) @ #vk.23 )
+                                    case Issue_Inner_Credential
+                                    solve( !KU( sign(~nI, ~skI) ) @ #vk.24 )
+                                      case UE_Send_Inner_Response
+                                      solve( !KU( sign(<'tpm-quote', ~nT, 'good'>, ~skAK) ) @ #vk.32 )
+                                        case UE_Send_TPM_Quote
+                                        solve( !KU( pk(~skO) ) @ #vk.22 )
+                                          case Issue_Outer_Credential
+                                          solve( !KU( pk(~skI) ) @ #vk.28 )
+                                            case Issue_Inner_Credential
+                                            solve( !KU( pk(~skAK) ) @ #vk.31 )
+                                              case Enroll_TPM_Device
+                                              SOLVED // trace found
+                                            qed
+                                          qed
+                                        qed
+                                      qed
+                                    qed
+                                  qed
+                                qed
+                              qed
+                            qed
+                          qed
+                        qed
+                      qed
+                    qed
+                  qed
+                qed
+              qed
+            qed
+          qed
+        qed
+      qed
+    qed
+  qed
+qed
+
+lemma preauth_requires_outer_inner_tpm:
+  all-traces
+  "∀ AMF sid S pkO pkI pkAK pkOCA pkICA #a.
+    (PreAuthPassed( AMF, sid, S, pkO, pkI, pkAK, pkOCA, pkICA ) @ #a) ⇒
+    (∃ GNB nO nI nT #o #i.
+      ((((OuterAccepted( GNB, sid, S, nO, pkO, pkOCA ) @ #o) ∧
+         (InnerAccepted( AMF, sid, S, nI, pkI, pkICA ) @ #i)) ∧
+        (TPMAccepted( AMF, sid, S, nT, pkAK ) @ #a)) ∧
+       (#o < #i)) ∧
+      (#i < #a))"
+/*
+guarded formula characterizing all counter-examples:
+"∃ AMF sid S pkO pkI pkAK pkOCA pkICA #a.
+  (PreAuthPassed( AMF, sid, S, pkO, pkI, pkAK, pkOCA, pkICA ) @ #a)
+ ∧
+  ∀ GNB nO nI nT #o #i.
+   (OuterAccepted( GNB, sid, S, nO, pkO, pkOCA ) @ #o) ∧
+   (InnerAccepted( AMF, sid, S, nI, pkI, pkICA ) @ #i) ∧
+   (TPMAccepted( AMF, sid, S, nT, pkAK ) @ #a)
+  ⇒
+   ((¬(#o < #i)) ∨ (¬(#i < #a)))"
+*/
+simplify
+solve( St_AMF_Wait_TPM( AMF, sid, S, nT, pkO, pkI, pkOCA, pkICA ) ▶₀ #a )
+  case AMF_Send_TPM_Challenge
+  by contradiction /* from formulas */
+qed
+
+lemma tpm_subscriber_ak_binding:
+  all-traces
+  "∀ AMF sid S nT pkAK #a.
+    (TPMAccepted( AMF, sid, S, nT, pkAK ) @ #a) ⇒
+    (∃ D #e. (TPMEnrolled( D, S, pkAK, h(pkAK), 'good' ) @ #e) ∧ (#e < #a))"
+/*
+guarded formula characterizing all counter-examples:
+"∃ AMF sid S nT pkAK #a.
+  (TPMAccepted( AMF, sid, S, nT, pkAK ) @ #a)
+ ∧
+  ∀ D #e. (TPMEnrolled( D, S, pkAK, h(pkAK), 'good' ) @ #e) ⇒ ¬(#e < #a)"
+*/
+simplify
+solve( St_AMF_Wait_TPM( AMF, sid, S, nT, pkO, pkI, pkOCA, pkICA ) ▶₀ #a )
+  case AMF_Send_TPM_Challenge
+  solve( !TPMEnrollment( S, h(pk(x.2)), 'good' ) ▶₁ #a )
+    case Enroll_TPM_Device
+    by contradiction /* from formulas */
+  qed
+qed
+
+lemma tpm_good_state_authentication:
+  all-traces
+  "∀ AMF sid S nT pkAK #a.
+    (TPMAccepted( AMF, sid, S, nT, pkAK ) @ #a) ⇒
+    ((∃ D #q. (TPMQuote( D, nT, pkAK, 'good' ) @ #q) ∧ (#q < #a)) ∨
+     (∃ D #k. (RevealAK( D, pkAK ) @ #k) ∧ (#k < #a)))"
+/*
+guarded formula characterizing all counter-examples:
+"∃ AMF sid S nT pkAK #a.
+  (TPMAccepted( AMF, sid, S, nT, pkAK ) @ #a)
+ ∧
+  (∀ D #q. (TPMQuote( D, nT, pkAK, 'good' ) @ #q) ⇒ ¬(#q < #a)) ∧
+  (∀ D #k. (RevealAK( D, pkAK ) @ #k) ⇒ ¬(#k < #a))"
+*/
+simplify
+solve( St_AMF_Wait_TPM( AMF, sid, S, nT, pkO, pkI, pkOCA, pkICA ) ▶₀ #a )
+  case AMF_Send_TPM_Challenge
+  solve( !TPMEnrollment( S, h(pk(x.2)), 'good' ) ▶₁ #a )
+    case Enroll_TPM_Device
+    solve( !KU( sign(<'tpm-quote', ~nT, 'good'>, ~skAK) ) @ #vk.6 )
+      case UE_Send_TPM_Quote
+      by contradiction /* from formulas */
+    next
+      case c_sign
+      solve( !KU( ~skAK ) @ #vk.26 )
+        case Reveal_TPM_AK
+        by contradiction /* from formulas */
+      qed
+    qed
+  qed
+qed
+
+lemma tpm_replay_resistance:
+  all-traces
+  "∀ AMF sid S nT pkAK #a.
+    (TPMAccepted( AMF, sid, S, nT, pkAK ) @ #a) ⇒
+    ((∃ D #c #q.
+       (((TPMChallenge( AMF, sid, S, nT ) @ #c) ∧
+         (TPMQuote( D, nT, pkAK, 'good' ) @ #q)) ∧
+        (#c < #q)) ∧
+       (#q < #a)) ∨
+     (∃ D #k. (RevealAK( D, pkAK ) @ #k) ∧ (#k < #a)))"
+/*
+guarded formula characterizing all counter-examples:
+"∃ AMF sid S nT pkAK #a.
+  (TPMAccepted( AMF, sid, S, nT, pkAK ) @ #a)
+ ∧
+  (∀ D #c #q.
+    (TPMChallenge( AMF, sid, S, nT ) @ #c) ∧
+    (TPMQuote( D, nT, pkAK, 'good' ) @ #q)
+   ⇒
+    ((¬(#c < #q)) ∨ (¬(#q < #a)))) ∧
+  (∀ D #k. (RevealAK( D, pkAK ) @ #k) ⇒ ¬(#k < #a))"
+*/
+simplify
+solve( St_AMF_Wait_TPM( AMF, sid, S, nT, pkO, pkI, pkOCA, pkICA ) ▶₀ #a )
+  case AMF_Send_TPM_Challenge
+  solve( !TPMEnrollment( S, h(pk(x.2)), 'good' ) ▶₁ #a )
+    case Enroll_TPM_Device
+    solve( !KU( sign(<'tpm-quote', ~nT, 'good'>, ~skAK) ) @ #vk.6 )
+      case UE_Send_TPM_Quote
+      by contradiction /* from formulas */
+    next
+      case c_sign
+      solve( !KU( ~skAK ) @ #vk.26 )
+        case Reveal_TPM_AK
+        by contradiction /* from formulas */
+      qed
+    qed
+  qed
+qed
+
+lemma tampered_before_challenge_cannot_pass:
+  all-traces
+  "∀ D AMF sid S nT pkAK #e #t #c #a.
+    (((((((TPMEnrolled( D, S, pkAK, h(pkAK), 'good' ) @ #e) ∧
+          (DeviceTampered( D, pkAK ) @ #t)) ∧
+         (TPMChallenge( AMF, sid, S, nT ) @ #c)) ∧
+        (TPMAccepted( AMF, sid, S, nT, pkAK ) @ #a)) ∧
+       (#e < #t)) ∧
+      (#t < #c)) ∧
+     (#c < #a)) ⇒
+    (∃ #k. (RevealAK( D, pkAK ) @ #k) ∧ (#k < #a))"
+/*
+guarded formula characterizing all counter-examples:
+"∃ D AMF sid S nT pkAK #e #t #c #a.
+  (TPMEnrolled( D, S, pkAK, h(pkAK), 'good' ) @ #e) ∧
+  (DeviceTampered( D, pkAK ) @ #t) ∧
+  (TPMChallenge( AMF, sid, S, nT ) @ #c) ∧
+  (TPMAccepted( AMF, sid, S, nT, pkAK ) @ #a)
+ ∧
+  (#e < #t) ∧
+  (#t < #c) ∧
+  (#c < #a) ∧
+  (∀ #k. (RevealAK( D, pkAK ) @ #k) ⇒ ¬(#k < #a))"
+*/
+simplify
+solve( PlatformState( $D, pk(~skAK), 'good' ) ▶₀ #t )
+  case Enroll_TPM_Device
+  solve( St_Inner_Passed( AMF, sid, $S, pkO.1, pkI.1, pkOCA.1, pkICA.1
+         ) ▶₀ #c )
+    case AMF_Verify_Inner_Response
+    solve( St_AMF_Wait_TPM( $AMF, ~sid, $S, ~nT, pkO, pkI, pkOCA, pkICA
+           ) ▶₀ #a )
+      case AMF_Send_TPM_Challenge
+      solve( !TPMEnrollment( $S, h(pk(~skAK)), 'good' ) ▶₁ #a )
+        case Enroll_TPM_Device
+        solve( !KU( sign(<'tpm-quote', ~nT, 'good'>, ~skAK) ) @ #vk.6 )
+          case c_sign
+          solve( !KU( ~skAK ) @ #vk.26 )
+            case Reveal_TPM_AK
+            by contradiction /* from formulas */
+          qed
+        qed
+      qed
+    qed
+  qed
+qed
+
+lemma preauth_uses_tpm_bound_to_subscriber:
+  all-traces
+  "∀ AMF sid S pkO pkI pkAK pkOCA pkICA #a.
+    (PreAuthPassed( AMF, sid, S, pkO, pkI, pkAK, pkOCA, pkICA ) @ #a) ⇒
+    (∃ D #e. (TPMEnrolled( D, S, pkAK, h(pkAK), 'good' ) @ #e) ∧ (#e < #a))"
+/*
+guarded formula characterizing all counter-examples:
+"∃ AMF sid S pkO pkI pkAK pkOCA pkICA #a.
+  (PreAuthPassed( AMF, sid, S, pkO, pkI, pkAK, pkOCA, pkICA ) @ #a)
+ ∧
+  ∀ D #e. (TPMEnrolled( D, S, pkAK, h(pkAK), 'good' ) @ #e) ⇒ ¬(#e < #a)"
+*/
+simplify
+solve( St_AMF_Wait_TPM( AMF, sid, S, nT, pkO, pkI, pkOCA, pkICA ) ▶₀ #a )
+  case AMF_Send_TPM_Challenge
+  solve( !TPMEnrollment( S, h(pk(x.2)), 'good' ) ▶₁ #a )
+    case Enroll_TPM_Device
+    by contradiction /* from formulas */
+  qed
+qed
+
+lemma outer_accept_requires_issued_credential_or_ca_compromise:
+  all-traces
+  "∀ GNB sid S nO pkO pkOCA #a.
+    (OuterAccepted( GNB, sid, S, nO, pkO, pkOCA ) @ #a) ⇒
+    ((∃ D #i. (OuterCredential_Issued( D, pkO, pkOCA ) @ #i) ∧ (#i < #a)) ∨
+     (∃ #c. (RevealOuterCA( pkOCA ) @ #c) ∧ (#c < #a)))"
+/*
+guarded formula characterizing all counter-examples:
+"∃ GNB sid S nO pkO pkOCA #a.
+  (OuterAccepted( GNB, sid, S, nO, pkO, pkOCA ) @ #a)
+ ∧
+  (∀ D #i. (OuterCredential_Issued( D, pkO, pkOCA ) @ #i) ⇒ ¬(#i < #a)) ∧
+  (∀ #c. (RevealOuterCA( pkOCA ) @ #c) ⇒ ¬(#c < #a))"
+*/
+simplify
+solve( St_GNB_Wait( GNB, sid, S, nO, pk(x) ) ▶₀ #a )
+  case GNB_Send_Outer_Challenge
+  solve( !KU( sign(<'outer-cert', pk(x)>, ~skOCA) ) @ #vk.5 )
+    case Issue_Outer_Credential
+    by contradiction /* from formulas */
+  next
+    case UE_Send_Outer_Response
+    by contradiction /* from formulas */
+  next
+    case c_sign
+    solve( !KU( ~skOCA ) @ #vk.11 )
+      case Compromise_Outer_CA
+      by contradiction /* from formulas */
+    qed
+  qed
+qed
+
+lemma inner_accept_requires_issued_credential_or_ca_compromise:
+  all-traces
+  "∀ AMF sid S nI pkI pkICA #a.
+    (InnerAccepted( AMF, sid, S, nI, pkI, pkICA ) @ #a) ⇒
+    ((∃ D #i. (InnerCredential_Issued( D, pkI, pkICA ) @ #i) ∧ (#i < #a)) ∨
+     (∃ #c. (RevealInnerCA( pkICA ) @ #c) ∧ (#c < #a)))"
+/*
+guarded formula characterizing all counter-examples:
+"∃ AMF sid S nI pkI pkICA #a.
+  (InnerAccepted( AMF, sid, S, nI, pkI, pkICA ) @ #a)
+ ∧
+  (∀ D #i. (InnerCredential_Issued( D, pkI, pkICA ) @ #i) ⇒ ¬(#i < #a)) ∧
+  (∀ #c. (RevealInnerCA( pkICA ) @ #c) ⇒ ¬(#c < #a))"
+*/
+simplify
+solve( St_AMF_Wait_Inner( AMF, sid, S, nI, pk(x), pkO, pkOCA ) ▶₀ #a )
+  case AMF_Send_Inner_Challenge
+  solve( !KU( sign(<'inner-cert', pk(x.1)>, ~skICA) ) @ #vk.5 )
+    case Issue_Inner_Credential
+    by contradiction /* from formulas */
+  next
+    case UE_Send_Inner_Response
+    by contradiction /* from formulas */
+  next
+    case c_sign
+    solve( !KU( ~skICA ) @ #vk.18 )
+      case Compromise_Inner_CA
+      by contradiction /* from formulas */
+    qed
+  qed
+qed
+
+lemma sim_only_cannot_pass_outer_without_authorized_response:
+  all-traces
+  "∀ GNB sid S nO pkO pkOCA #c #a.
+    (((((OuterChallenge( GNB, sid, S, nO, pkOCA ) @ #c) ∧
+        (OuterAccepted( GNB, sid, S, nO, pkO, pkOCA ) @ #a)) ∧
+       (#c < #a)) ∧
+      (¬(∃ D #k. (RevealOuterKey( D, pkO ) @ #k) ∧ (#k < #a)))) ∧
+     (¬(∃ #k. (RevealOuterCA( pkOCA ) @ #k) ∧ (#k < #a)))) ⇒
+    (∃ D #r.
+      ((OuterResponse( D, nO, pkO, pkOCA ) @ #r) ∧ (#c < #r)) ∧ (#r < #a))"
+/*
+guarded formula characterizing all counter-examples:
+"∃ GNB sid S nO pkO pkOCA #c #a.
+  (OuterChallenge( GNB, sid, S, nO, pkOCA ) @ #c) ∧
+  (OuterAccepted( GNB, sid, S, nO, pkO, pkOCA ) @ #a)
+ ∧
+  (#c < #a) ∧
+  (∀ D #k. (RevealOuterKey( D, pkO ) @ #k) ⇒ ¬(#k < #a)) ∧
+  (∀ #k. (RevealOuterCA( pkOCA ) @ #k) ⇒ ¬(#k < #a)) ∧
+  (∀ D #r.
+    (OuterResponse( D, nO, pkO, pkOCA ) @ #r)
+   ⇒
+    ((¬(#c < #r)) ∨ (¬(#r < #a))))"
+*/
+simplify
+solve( !OuterCA_Public( pk(x) ) ▶₀ #c )
+  case Setup_Outer_CA
+  solve( St_GNB_Wait( $GNB, ~sid, S, ~nO, pk(~skOCA) ) ▶₀ #a )
+    case GNB_Send_Outer_Challenge
+    solve( !KU( sign(<'outer-cert', pk(x)>, ~skOCA) ) @ #vk.8 )
+      case Issue_Outer_Credential
+      solve( !KU( sign(~nO, ~skO) ) @ #vk.9 )
+        case UE_Send_Outer_Response
+        by contradiction /* from formulas */
+      next
+        case c_sign
+        solve( !KU( ~skO ) @ #vk.11 )
+          case Reveal_Outer_Device_Key
+          by contradiction /* from formulas */
+        qed
+      qed
+    next
+      case UE_Send_Outer_Response
+      solve( !KU( sign(~nO, ~skO) ) @ #vk.9 )
+        case UE_Send_Outer_Response
+        by contradiction /* from formulas */
+      next
+        case c_sign
+        solve( !KU( ~skO ) @ #vk.14 )
+          case Reveal_Outer_Device_Key
+          by contradiction /* from formulas */
+        qed
+      qed
+    next
+      case c_sign
+      solve( !KU( ~skOCA ) @ #vk.11 )
+        case Compromise_Outer_CA
+        by contradiction /* from formulas */
+      qed
+    qed
+  qed
+qed
+
+/* All wellformedness checks were successful. */
+
+/*
+Generated from:
+Tamarin version 1.12.0
+Maude version 3.5.1
+Git revision: UNKNOWN, branch: UNKNOWN
+Compiled at: 2026-03-08 10:05:47.616272992 UTC
+*/
+
+end
+
+==============================================================================
+summary of summaries:
+
+analyzed: Battlefield5G_Final.spthy
+
+  processing time: 4.60s
+  
+  honest_outer_run (exists-trace): verified (9 steps)
+  outer_authentication (all-traces): verified (13 steps)
+  outer_replay_resistance (all-traces): verified (13 steps)
+  honest_dual_pki_run (exists-trace): verified (17 steps)
+  dual_pki_requires_outer_then_inner (all-traces): verified (3 steps)
+  dual_pki_outer_authentication (all-traces): verified (86 steps)
+  dual_pki_inner_authentication (all-traces): verified (13 steps)
+  inner_replay_resistance (all-traces): verified (13 steps)
+  outer_ca_compromise_alone_insufficient (all-traces): verified (15 steps)
+  inner_ca_compromise_alone_insufficient (all-traces): verified (86 steps)
+  same_leaf_requires_ca_compromise (all-traces): verified (22 steps)
+  honest_three_gate_run (exists-trace): verified (25 steps)
+  preauth_requires_outer_inner_tpm (all-traces): verified (3 steps)
+  tpm_subscriber_ak_binding (all-traces): verified (4 steps)
+  tpm_good_state_authentication (all-traces): verified (7 steps)
+  tpm_replay_resistance (all-traces): verified (7 steps)
+  tampered_before_challenge_cannot_pass (all-traces): verified (8 steps)
+  preauth_uses_tpm_bound_to_subscriber (all-traces): verified (4 steps)
+  outer_accept_requires_issued_credential_or_ca_compromise (all-traces): verified (7 steps)
+  inner_accept_requires_issued_credential_or_ca_compromise (all-traces): verified (7 steps)
+  sim_only_cannot_pass_outer_without_authorized_response (all-traces): verified (14 steps)
+
+==============================================================================
